@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClassLens Classroom Board</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="board-container">
+    <header class="board-header">
+      <h1>ClassLens Classroom Board</h1>
+      <span id="connection-status" class="badge badge-offline">Disconnected</span>
+    </header>
+
+    <section id="board-state" class="board-card">
+      <p id="status-message">Ready to pair or display active attendance QR.</p>
+      <div id="qr-container" class="qr-box">
+        <span>QR / Pairing Code Placeholder</span>
+      </div>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
