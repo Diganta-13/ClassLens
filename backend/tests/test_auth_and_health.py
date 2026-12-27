@@ -82,3 +82,24 @@ def test_register_login_and_rbac():
     # Student accesses /student-only, blocked from /teacher-only
     assert client.get("/api/v1/auth/student-only", headers={"Authorization": f"Bearer {s_token}"}).status_code == 200
     assert client.get("/api/v1/auth/teacher-only", headers={"Authorization": f"Bearer {s_token}"}).status_code == 403
+
+
+def test_teacher_registration_blocked_in_production(monkeypatch):
+    from app.core import config
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    config.get_settings.cache_clear()
+    try:
+        res = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "prod_teacher@sec.ac.bd",
+                "full_name": "Prod Teacher",
+                "password": "password123",
+                "role": "teacher",
+            },
+        )
+        assert res.status_code == 403
+    finally:
+        monkeypatch.delenv("ENVIRONMENT", raising=False)
+        config.get_settings.cache_clear()
