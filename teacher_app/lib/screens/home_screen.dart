@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../services/api_service.dart';
 import '../services/batch_import_service.dart';
 import 'batch_pdf_import_screen.dart';
+import 'batches_screen.dart';
 
 class TeacherHomeScreen extends StatelessWidget {
   final AuthUser user;
@@ -61,6 +62,30 @@ class TeacherHomeScreen extends StatelessWidget {
                 Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => BatchPdfImportScreen(
+                      batchImportService: importService,
+                      apiService: apiService,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              leading: const Icon(Icons.groups),
+              title: const Text('Shared Batches & Students'),
+              subtitle: const Text(
+                'Browse imported batches & add missing students',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                final importService =
+                    batchImportService ??
+                    BatchImportService(apiService: apiService);
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => BatchesScreen(
                       batchImportService: importService,
                       apiService: apiService,
                     ),
