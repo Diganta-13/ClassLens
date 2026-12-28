@@ -1,11 +1,13 @@
 import io
+import os
 import re
 import shutil
 import uuid
 from pathlib import Path
 
-import fitz  # PyMuPDF
+import numpy as np
 from PIL import Image
+import pymupdf
 import pytesseract
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -20,10 +22,28 @@ from app.schemas.imports import (
     StudentItem,
 )
 
-REG_PATTERN = re.compile(r"(?:Reg(?:istration)?(?:\s*No\.?)?\s*[:\-]?\s*)(\d{6,15})", re.IGNORECASE)
-NAME_PATTERN = re.compile(r"(?:Name\s*[:\-]\s*)([A-Za-z][A-Za-z\s.\-]{1,100})", re.IGNORECASE)
-DEPT_PATTERN = re.compile(r"(?:Dept\.?|Department\s*[:\-]\s*)([A-Za-z0-9\s&.\-]{2,60})", re.IGNORECASE)
-BATCH_PATTERN = re.compile(r"(?:Batch|Session\s*[:\-]\s*)([A-Za-z0-9\s\-]{2,40})", re.IGNORECASE)
+REG_10_PATTERN = re.compile(r"\b(20\d{8})\b")
+REG_LABEL_PATTERN = re.compile(r"(?:Reg(?:istration)?(?:\s*No\.?)?\s*[:\-]?\s*)(\d{6,15})", re.IGNORECASE)
+NAME_LABEL_PATTERN = re.compile(r"(?:Name\s*[:\-]\s*)([A-Za-z][A-Za-z\s.\-]{1,100})", re.IGNORECASE)
+DEPT_PATTERN = re.compile(r"(?:Dept\.?|Department)\s*[:\-]?\s*([A-Za-z]{2,15})", re.IGNORECASE)
+SESSION_PATTERN = re.compile(r"(?:Session|Batch)\s*[:\-]?\s*(\d{4}\s*[-–]\s*\d{2,4}|\d{4})", re.IGNORECASE)
+
+
+def _configure_tesseract() -> bool:
+    """Configure pytesseract binary path automatically on Windows/Linux."""
+    cmd = shutil.which("tesseract")
+    if not cmd:
+        for candidate in (
+            r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+            r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+        ):
+            if os.path.isfile(candidate):
+                cmd = candidate
+                break
+    if cmd:
+        pytesseract.pytesseract.tesseract_cmd = cmd
+        return True
+    return False
 
 
 def _ensure_media_dirs(media_root: str) -> tuple[Path, Path]:
@@ -35,12 +55,32 @@ def _ensure_media_dirs(media_root: str) -> tuple[Path, Path]:
     return previews, id_photos
 
 
-def _extract_fields_from_text(text: str) -> tuple[str, str, str, str, list[str], float]:
+def _save_preview_image(image_bytes: bytes, previews_dir: Path) -> str | None:
+    try:
+        img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        if img.width < 20 or img.height < 20:
+            return None
+        filename = f"{uuid.uuid4().hex}.jpg"
+        img.save(previews_dir / filename, format="JPEG", quality=90)
+        return f"/api/v1/media/previews/{filename}"
+    except Exception:
+        return None
+
+
+def _save_pil_preview(img: Image.Image, previews_dir: Path) -> str | None:
+    if img.width < 20 or img.height < 20:
+        return None
+    filename = f"{uuid.uuid4().hex}.jpg"
+    img.convert("RGB").save(previews_dir / filename, format="JPEG", quality=90)
+    return f"/api/v1/media/previews/{filename}"
+
+
+def _extract_digital_fields(text: str) -> tuple[str, str, str, str, list[str], float]:
     warnings: list[str] = []
-    reg_match = REG_PATTERN.search(text)
-    name_match = NAME_PATTERN.search(text)
+    reg_match = REG_LABEL_PATTERN.search(text) or REG_10_PATTERN.search(text)
+    name_match = NAME_LABEL_PATTERN.search(text)
     dept_match = DEPT_PATTERN.search(text)
-    batch_match = BATCH_PATTERN.search(text)
+    batch_match = SESSION_PATTERN.search(text)
 
     reg_no = reg_match.group(1).strip() if reg_match else ""
     name = name_match.group(1).strip().splitlines()[0] if name_match else ""
@@ -64,85 +104,207 @@ def _extract_fields_from_text(text: str) -> tuple[str, str, str, str, list[str],
     return reg_no, name, dept, batch_name, warnings, max(0.0, round(score, 2))
 
 
-def _save_preview_image(image_bytes: bytes, previews_dir: Path) -> str | None:
-    try:
-        img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-        if img.width < 20 or img.height < 20:
-            return None
-        filename = f"{uuid.uuid4().hex}.jpg"
-        img.save(previews_dir / filename, format="JPEG", quality=90)
-        return f"/api/v1/media/previews/{filename}"
-    except Exception:
+def _find_contiguous_segments(mask: np.ndarray, min_len: int = 120) -> list[tuple[int, int]]:
+    """Find contiguous True segments in a 1D boolean mask."""
+    segments: list[tuple[int, int]] = []
+    in_seg = False
+    start = 0
+    for idx, val in enumerate(mask):
+        if val and not in_seg:
+            in_seg = True
+            start = idx
+        elif not val and in_seg:
+            in_seg = False
+            if idx - start >= min_len:
+                segments.append((start, idx))
+    if in_seg and len(mask) - start >= min_len:
+        segments.append((start, len(mask)))
+    return segments
+
+
+def _segment_grid_cards(page_img: Image.Image) -> list[Image.Image]:
+    """Segment a rasterized SEC ID-card page into individual card images (up to 3x3)."""
+    gray = np.asarray(page_img.convert("L"))
+    non_white = gray < 245
+
+    row_has_content = non_white.mean(axis=1) > 0.02
+    row_bands = _find_contiguous_segments(row_has_content, min_len=150)
+
+    cards: list[Image.Image] = []
+    for y1, y2 in row_bands:
+        band = non_white[y1:y2, :]
+        col_has_content = band.mean(axis=0) > 0.02
+        col_bands = _find_contiguous_segments(col_has_content, min_len=120)
+        for x1, x2 in col_bands:
+            cards.append(page_img.crop((x1, y1, x2, y2)))
+
+    return cards if cards else [page_img]
+
+
+def _is_back_card(card_text_lower: str) -> bool:
+    back_markers = ("transferable", "if found", "validity", "return")
+    has_back_marker = any(m in card_text_lower for m in back_markers)
+    has_front_marker = "student id" in card_text_lower or "reg. no" in card_text_lower
+    return has_back_marker and not has_front_marker
+
+
+def _parse_sec_card(card_img: Image.Image, previews_dir: Path) -> PreviewCandidate | None:
+    """Parse a single SEC front ID-card image; return None if it is a back-side card."""
+    w, h = card_img.size
+
+    # Quick OCR on full card or middle-bottom to check back-side markers
+    body_crop = card_img.crop((0, int(h * 0.48), w, int(h * 0.90)))
+    body_text = pytesseract.image_to_string(body_crop, config="--psm 6").strip()
+
+    if _is_back_card(body_text.lower()):
         return None
+
+    # Also check top header if body_text was ambiguous
+    if "reg" not in body_text.lower() and "dept" not in body_text.lower():
+        full_text = pytesseract.image_to_string(card_img, config="--psm 6").strip()
+        if _is_back_card(full_text.lower()):
+            return None
+
+    # Crop portrait from upper-middle bordered rectangle (skip red STUDENT ID badge above)
+    portrait_crop = card_img.crop((int(w * 0.24), int(h * 0.27), int(w * 0.76), int(h * 0.50)))
+    preview_url = _save_pil_preview(portrait_crop, previews_dir)
+
+    # OCR bottom blue Session bar with inverted grayscale thresholding
+    session_crop = card_img.crop((0, int(h * 0.88), w, h)).convert("L")
+    inv_arr = 255 - np.asarray(session_crop)
+    thresh_arr = np.where(inv_arr > 120, 255, 0).astype(np.uint8)
+    session_img = Image.fromarray(thresh_arr)
+    session_text = pytesseract.image_to_string(session_img, config="--psm 7").strip()
+
+    # Extract fields
+    reg_match = REG_10_PATTERN.search(body_text)
+    reg_no = reg_match.group(1) if reg_match else ""
+
+    dept_match = DEPT_PATTERN.search(body_text)
+    dept = dept_match.group(1).strip().upper() if dept_match else ""
+
+    session_match = SESSION_PATTERN.search(session_text) or SESSION_PATTERN.search(body_text)
+    batch_name = session_match.group(1).replace(" ", "").replace("–", "-") if session_match else ""
+
+    # Official name: clean line immediately above Dept.
+    lines = [ln.strip() for ln in body_text.splitlines() if ln.strip()]
+    official_name = ""
+    for idx, ln in enumerate(lines):
+        if "dept" in ln.lower() and idx > 0:
+            official_name = re.sub(r"[^A-Za-z.\-\s]", "", lines[idx - 1]).strip()
+            break
+    if not official_name and lines:
+        for ln in lines:
+            if not any(k in ln.lower() for k in ("dept", "reg", "blood", "phone")):
+                cleaned = re.sub(r"[^A-Za-z.\-\s]", "", ln).strip()
+                if len(cleaned) >= 3:
+                    official_name = cleaned
+                    break
+
+    warnings: list[str] = []
+    score = 1.0
+    if not reg_no:
+        warnings.append("Missing or unreadable registration number")
+        score -= 0.4
+    if not official_name:
+        warnings.append("Missing or unreadable student name")
+        score -= 0.3
+    if not dept:
+        warnings.append("Missing department")
+        score -= 0.1
+    if not batch_name:
+        warnings.append("Missing batch/session")
+        score -= 0.1
+    if not preview_url:
+        warnings.append("No usable ID-card portrait found")
+        score -= 0.1
+
+    return PreviewCandidate(
+        registration_no=reg_no,
+        official_name=official_name,
+        department=dept,
+        batch_name=batch_name,
+        id_photo_preview_url=preview_url,
+        confidence=max(0.0, round(score, 2)),
+        warnings=warnings,
+        is_duplicate=False,
+        duplicate_source=None,
+    )
 
 
 def preview_pdf(file_bytes: bytes, db: Session, media_root: str) -> PdfPreviewResponse:
-    """Parse batch ID-card PDF using PyMuPDF first, with Tesseract OCR fallback."""
+    """Parse batch ID-card PDF using PyMuPDF first, with SEC 3x3 grid Tesseract OCR fallback."""
     previews_dir, _ = _ensure_media_dirs(media_root)
-    doc = fitz.open(stream=file_bytes, filetype="pdf")
+    doc = pymupdf.open(stream=file_bytes, filetype="pdf")
 
-    existing_regs = {
-        row[0] for row in db.query(Student.registration_no).all()
-    }
+    existing_regs = {row[0] for row in db.query(Student.registration_no).all()}
     seen_in_pdf: set[str] = set()
     candidates: list[PreviewCandidate] = []
+    tesseract_ready = _configure_tesseract()
 
     for page_index in range(len(doc)):
         page = doc[page_index]
         text = page.get_text("text").strip()
-        ocr_warnings: list[str] = []
 
-        if len(text) < 15:
-            # Fallback to Tesseract OCR for scanned pages
-            try:
-                pix = page.get_pixmap(dpi=200)
-                img = Image.open(io.BytesIO(pix.tobytes("png")))
-                text = pytesseract.image_to_string(img).strip()
-            except pytesseract.TesseractNotFoundError:
-                ocr_warnings.append("Tesseract OCR binary not installed; scanned page could not be OCR'd")
-            except Exception:
-                ocr_warnings.append("OCR fallback failed on scanned page")
+        if len(text) >= 15:
+            # Digital/synthetic PDF path
+            reg_no, name, dept, batch_name, warnings, confidence = _extract_digital_fields(text)
+            preview_url: str | None = None
+            for img_info in page.get_images(full=True):
+                xref = img_info[0]
+                base_img = doc.extract_image(xref)
+                if base_img and base_img.get("image"):
+                    preview_url = _save_preview_image(base_img["image"], previews_dir)
+                    if preview_url:
+                        break
+            if preview_url is None:
+                warnings.append("No usable ID-card portrait found")
 
-        reg_no, name, dept, batch_name, warnings, confidence = _extract_fields_from_text(text)
-        warnings.extend(ocr_warnings)
+            page_candidates = [
+                PreviewCandidate(
+                    registration_no=reg_no,
+                    official_name=name,
+                    department=dept,
+                    batch_name=batch_name,
+                    id_photo_preview_url=preview_url,
+                    confidence=confidence,
+                    warnings=warnings,
+                )
+            ]
+        else:
+            # Rasterized SEC grid PDF path
+            if not tesseract_ready:
+                page_candidates = [
+                    PreviewCandidate(
+                        registration_no="",
+                        official_name="",
+                        department="",
+                        batch_name="",
+                        id_photo_preview_url=None,
+                        confidence=0.0,
+                        warnings=["Tesseract OCR binary not installed; scanned page could not be OCR'd"],
+                    )
+                ]
+            else:
+                pix = page.get_pixmap(dpi=250)
+                page_img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+                card_images = _segment_grid_cards(page_img)
+                page_candidates = []
+                for card_img in card_images:
+                    parsed = _parse_sec_card(card_img, previews_dir)
+                    if parsed is not None:
+                        page_candidates.append(parsed)
 
-        # Extract first usable portrait image on the page
-        preview_url: str | None = None
-        for img_info in page.get_images(full=True):
-            xref = img_info[0]
-            base_img = doc.extract_image(xref)
-            if base_img and base_img.get("image"):
-                preview_url = _save_preview_image(base_img["image"], previews_dir)
-                if preview_url:
-                    break
-
-        if preview_url is None:
-            warnings.append("No usable ID-card portrait found")
-
-        is_duplicate = False
-        duplicate_source: str | None = None
-        if reg_no:
-            if reg_no in seen_in_pdf:
-                is_duplicate = True
-                duplicate_source = "pdf"
-            elif reg_no in existing_regs:
-                is_duplicate = True
-                duplicate_source = "database"
-            seen_in_pdf.add(reg_no)
-
-        candidates.append(
-            PreviewCandidate(
-                registration_no=reg_no,
-                official_name=name,
-                department=dept,
-                batch_name=batch_name,
-                id_photo_preview_url=preview_url,
-                confidence=confidence,
-                warnings=warnings,
-                is_duplicate=is_duplicate,
-                duplicate_source=duplicate_source,  # type: ignore[arg-type]
-            )
-        )
+        for cand in page_candidates:
+            if cand.registration_no:
+                if cand.registration_no in seen_in_pdf:
+                    cand.is_duplicate = True
+                    cand.duplicate_source = "pdf"
+                elif cand.registration_no in existing_regs:
+                    cand.is_duplicate = True
+                    cand.duplicate_source = "database"
+                seen_in_pdf.add(cand.registration_no)
+            candidates.append(cand)
 
     doc.close()
     return PdfPreviewResponse(candidates=candidates)
