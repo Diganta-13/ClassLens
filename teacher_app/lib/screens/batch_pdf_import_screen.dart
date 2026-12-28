@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/batch_import_models.dart';
 import '../services/api_service.dart';
 import '../services/batch_import_service.dart';
+import 'batch_import_preview_screen.dart';
 
 class BatchPdfImportScreen extends StatefulWidget {
   final BatchImportService batchImportService;
@@ -109,9 +110,32 @@ class _BatchPdfImportScreenState extends State<BatchPdfImportScreen> {
         fileName: _selectedFileName,
       );
       if (!mounted) return;
+
+      if (extracted.isEmpty) {
+        setState(() {
+          _candidates = extracted;
+        });
+        return;
+      }
+
       setState(() {
-        _candidates = extracted;
+        _candidates = null;
+        _isUploading = false;
       });
+
+      final confirmed = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
+          builder: (_) => BatchImportPreviewScreen(
+            initialCandidates: extracted,
+            batchImportService: widget.batchImportService,
+            apiService: widget.apiService,
+          ),
+        ),
+      );
+      if (!mounted) return;
+      if (confirmed == true) {
+        _clearSelection();
+      }
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
