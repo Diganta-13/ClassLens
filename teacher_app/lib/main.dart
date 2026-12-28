@@ -64,7 +64,11 @@ class _ClassLensTeacherAppState extends State<ClassLensTeacherApp> {
       home: _checkingSession
           ? const Scaffold(body: Center(child: CircularProgressIndicator()))
           : _user != null
-          ? TeacherHomeScreen(user: _user!, onLogout: _logout)
+          ? TeacherHomeScreen(
+              user: _user!,
+              apiService: _apiService,
+              onLogout: _logout,
+            )
           : TeacherLoginScreen(
               apiService: _apiService,
               onLoginSuccess: (user) => setState(() => _user = user),
