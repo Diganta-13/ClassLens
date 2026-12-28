@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60
 
     qr_signing_key: str = "change-qr-key-in-production"
+    media_root: str = "media"
     cors_origins: str = "*"
 
     model_config = SettingsConfigDict(

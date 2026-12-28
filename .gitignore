@@ -28,6 +28,7 @@ ENV/
 *.pt
 *.pth
 *.onnx
+media/
 uploads/
 temp_frames/
 exports/
