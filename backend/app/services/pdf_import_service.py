@@ -148,6 +148,46 @@ def _is_back_card(card_text_lower: str) -> bool:
     return has_back_marker and not has_front_marker
 
 
+def _crop_portrait_frame(card_img: Image.Image) -> Image.Image:
+    """Detect the dark-bordered portrait frame in the upper-middle card region, with fixed fallback."""
+    w, h = card_img.size
+    sx1, sy1, sx2, sy2 = int(w * 0.15), int(h * 0.24), int(w * 0.85), int(h * 0.60)
+    region = np.asarray(card_img.crop((sx1, sy1, sx2, sy2)).convert("L"))
+    dark = region < 90
+
+    rh, rw = dark.shape
+    row_lines = np.where(dark.mean(axis=1) > 0.35)[0]
+    col_lines = np.where(dark.mean(axis=0) > 0.35)[0]
+
+    top_candidates = row_lines[row_lines < rh * 0.45]
+    bot_candidates = row_lines[row_lines > rh * 0.55]
+    left_candidates = col_lines[col_lines < rw * 0.45]
+    right_candidates = col_lines[col_lines > rw * 0.55]
+
+    if (
+        len(top_candidates) > 0
+        and len(bot_candidates) > 0
+        and len(left_candidates) > 0
+        and len(right_candidates) > 0
+    ):
+        top_y = int(top_candidates[0])
+        bot_y = int(bot_candidates[-1])
+        left_x = int(left_candidates[0])
+        right_x = int(right_candidates[-1])
+        box_w = right_x - left_x
+        box_h = bot_y - top_y
+        if box_w >= 40 and box_h >= 40 and 0.55 <= (box_w / box_h) <= 1.35:
+            inset = 3
+            return card_img.crop((
+                sx1 + left_x + inset,
+                sy1 + top_y + inset,
+                sx1 + right_x - inset,
+                sy1 + bot_y - inset,
+            ))
+
+    return card_img.crop((int(w * 0.24), int(h * 0.27), int(w * 0.76), int(h * 0.50)))
+
+
 def _parse_sec_card(card_img: Image.Image, previews_dir: Path) -> PreviewCandidate | None:
     """Parse a single SEC front ID-card image; return None if it is a back-side card."""
     w, h = card_img.size
@@ -165,8 +205,8 @@ def _parse_sec_card(card_img: Image.Image, previews_dir: Path) -> PreviewCandida
         if _is_back_card(full_text.lower()):
             return None
 
-    # Crop portrait from upper-middle bordered rectangle (skip red STUDENT ID badge above)
-    portrait_crop = card_img.crop((int(w * 0.24), int(h * 0.27), int(w * 0.76), int(h * 0.50)))
+    # Crop portrait from detected dark-bordered frame (or fixed fallback)
+    portrait_crop = _crop_portrait_frame(card_img)
     preview_url = _save_pil_preview(portrait_crop, previews_dir)
 
     # OCR bottom blue Session bar with inverted grayscale thresholding
