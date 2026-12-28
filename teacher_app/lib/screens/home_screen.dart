@@ -1,15 +1,21 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../services/api_service.dart';
+import '../services/batch_import_service.dart';
+import 'batch_pdf_import_screen.dart';
 
 class TeacherHomeScreen extends StatelessWidget {
   final AuthUser user;
+  final ApiService apiService;
   final VoidCallback onLogout;
+  final BatchImportService? batchImportService;
 
   const TeacherHomeScreen({
     super.key,
     required this.user,
+    required this.apiService,
     required this.onLogout,
+    this.batchImportService,
   });
 
   @override
@@ -41,11 +47,26 @@ class TeacherHomeScreen extends StatelessWidget {
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 8),
-          const Card(
+          Card(
+            clipBehavior: Clip.antiAlias,
             child: ListTile(
-              leading: Icon(Icons.upload_file),
-              title: Text('Batch PDF Import'),
-              subtitle: Text('Available in Phase 2'),
+              leading: const Icon(Icons.upload_file),
+              title: const Text('Batch PDF Import'),
+              subtitle: const Text('Upload batch ID-card PDF & review records'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                final importService =
+                    batchImportService ??
+                    BatchImportService(apiService: apiService);
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => BatchPdfImportScreen(
+                      batchImportService: importService,
+                      apiService: apiService,
+                    ),
+                  ),
+                );
+              },
             ),
           ),
           const Card(
