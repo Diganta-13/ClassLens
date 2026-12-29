@@ -20,6 +20,7 @@ class ApiConfig {
   static String get authBaseUrl => '$baseUrl/api/v1/auth';
   static String get importsBaseUrl => '$baseUrl/api/v1/imports';
   static String get batchesBaseUrl => '$baseUrl/api/v1/batches';
+  static String get coursesBaseUrl => '$baseUrl/api/v1/courses';
 
   static String resolveMediaUrl(String path) {
     if (path.startsWith('http://') || path.startsWith('https://')) {

@@ -12,7 +12,8 @@ import pytesseract
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.models.models import Batch, BatchImport, Student
+from app.models.models import AttendanceRecord, Batch, BatchImport, CourseRoster, FaceTemplate, Student
+from app.services.course_service import auto_enroll_student_in_batch_courses
 from app.schemas.imports import (
     BatchSummary,
     PdfConfirmRequest,
@@ -402,6 +403,7 @@ def confirm_import(
                 promoted = _promote_preview_photo(item.id_photo_preview_url, previews_dir, id_photos_dir)
                 if promoted:
                     existing.id_photo_path = promoted
+                auto_enroll_student_in_batch_courses(db, batch.batch_id, existing.student_id)
                 updated += 1
             else:
                 skipped += 1
@@ -416,6 +418,8 @@ def confirm_import(
             verification_status="pending" if photo_path else "pending_manual_review",
         )
         db.add(student)
+        db.flush()
+        auto_enroll_student_in_batch_courses(db, batch.batch_id, student.student_id)
         created += 1
 
     batch_import = BatchImport(
@@ -516,6 +520,8 @@ def add_manual_student(
         verification_status="pending" if photo_path else "pending_manual_review",
     )
     db.add(student)
+    db.flush()
+    auto_enroll_student_in_batch_courses(db, batch_id, student.student_id)
     db.commit()
     db.refresh(student)
 
@@ -529,3 +535,40 @@ def add_manual_student(
         ),
         None,
     )
+
+
+def delete_batch_student(
+    batch_id: int,
+    student_id: int,
+    db: Session,
+) -> tuple[bool, str | None]:
+    """Hard-delete a student from a batch if they have no attendance records."""
+    student = (
+        db.query(Student)
+        .filter(Student.student_id == student_id, Student.batch_id == batch_id)
+        .first()
+    )
+    if student is None:
+        return False, "not_found"
+
+    has_attendance = (
+        db.query(AttendanceRecord.record_id)
+        .filter(AttendanceRecord.student_id == student_id)
+        .first()
+    )
+    if has_attendance is not None:
+        return False, "has_attendance"
+
+    photo_path = student.id_photo_path
+    db.query(CourseRoster).filter(CourseRoster.student_id == student_id).delete()
+    db.query(FaceTemplate).filter(FaceTemplate.student_id == student_id).delete()
+    db.delete(student)
+    db.commit()
+
+    if photo_path:
+        try:
+            Path(photo_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    return True, None

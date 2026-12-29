@@ -3,8 +3,8 @@
 > **Tracking Rule**: A phase is marked `Done` in **Phase Status** ONLY after **both** Backend and Frontend PRs are merged into `dev`, end-to-end tested together, and merged into `main`.  
 > **Ownership**: Only **Diganta** updates `docs/PROGRESS.md` to avoid merge conflicts. **Trisha** summarizes her completed UI/client work in her PR description.
 
-**Current Phase**: Phase 2 — PDF Import (Complete)  
-**Next Phase**: Phase 3 — Course Roster (Course creation + Full Batch Enrollment)
+**Current Phase**: Phase 3 — Course Roster (Complete)  
+**Next Phase**: Phase 4 — Identity Check (Registration lookup, liveness, ID-photo comparison)
 
 ## Phase Status
 
@@ -14,7 +14,7 @@
 | 1. Setup | `Done` | `Done` | `Done` | FastAPI skeleton, 11 SQLAlchemy models, JWT auth & RBAC, health check, `board_web/`, `teacher_app/`, `student_app/` |
 | 1.5. Mobile & Backend Integration | `Done` | `Done` | `Done` | Teacher & Student login/dashboards, `ApiService`, role-restricted login, production teacher-registration guard |
 | 2. PDF Import | `Done` | `Done` | `Done` | PyMuPDF + OCR, card crop, preview, duplicate check |
-| 3. Course Roster | `Not Started` | `Not Started` | `Not Started` | Course creation + Full Batch Enrollment |
+| 3. Course Roster | `Done` | `Done` | `Done` | Course creation + Full Batch Enrollment |
 | 4. Identity Check | `Not Started` | `Not Started` | `Not Started` | Registration lookup, liveness, ID-photo comparison |
 | 5. Face Enrollment | `Not Started` | `Not Started` | `Not Started` | Live stream quality scoring, 5–8 frames, template storage |
 | 6. Board Pairing | `Not Started` | `Not Started` | `Not Started` | Board webpage, pairing QR/code |
@@ -27,3 +27,6 @@
 - **Phases 0, 1, 1.5**: Completed baseline backend, Flutter apps, `board_web/`, and contract-grade `docs/ARCHITECTURE.md`.
 - **Phase 2 Backend (Diganta)**: Implemented `backend/app/services/pdf_import_service.py`, `backend/app/schemas/imports.py`, and `backend/app/api/routes/imports.py` (`POST /api/v1/imports/pdf/preview`, `POST /api/v1/imports/pdf/confirm`, `GET /api/v1/batches`, `GET /api/v1/batches/{batch_id}/students`, `POST /api/v1/batches/{batch_id}/students`, and teacher-only `/api/v1/media/...` routes). `pytest -v`: 4 passed.
 - **Phase 2 E2E Verification**: Backend PR #2 merged into `dev`; Tesseract v5.5.6 + SEC 3×3 grid OCR parser verified (extracts 46 student cards, skips back-side card on page 6), portrait top-crop tightened to exclude `STUDENT ID` badge. Frontend PR #1 (`teacher_app/`) merged into `dev` (`flutter analyze`: 0 issues, `flutter test`: 20/20 passed). Live E2E tested on Pixel 7 with real 6-page SEC batch ID-card PDF (`CSE — 2022-23`); students default to `Pending` until Phases 4–5 identity check & face enrollment.
+- **Phase 3 Backend (Diganta)**: Implemented `backend/app/schemas/courses.py`, `backend/app/services/course_service.py`, and `backend/app/api/routes/courses.py` (`POST /api/v1/courses`, `GET /api/v1/courses`, `GET /api/v1/courses/{course_id}/roster`). Full Batch Enrollment creates `course_roster` rows transactionally (`effective_from = course_start_date`, `status = "active"`), and late-added students via `POST /api/v1/batches/{batch_id}/students` or `POST /api/v1/imports/pdf/confirm` auto-enroll in existing batch courses without duplicates. `pytest -v`: 5 passed.
+- **Phase 3.5 (Backlog Enrollment & Safe Batch Delete)**: Added `POST /api/v1/courses/{course_id}/roster`, `PATCH /api/v1/courses/{course_id}/roster/{student_id}`, and `DELETE /api/v1/batches/{batch_id}/students/{student_id}` (`409 Conflict` if student has attendance history) with matching Teacher App UI (`Add Backlog` FAB, `Drop/Restore` menu, `Delete` button with confirmation dialog).
+- **Phase 3 Complete (E2E & Polish)**: Frontend PR #5 merged into `dev`. Added `id_photo_url` to `CourseRosterStudent`, `GET /api/v1/students/lookup?registration_no=...` shared-DB cross-batch lookup, authenticated roster portrait thumbnails, and live lookup preview inside the `Add Backlog` dialog. Verified E2E (`CSE-350`, 46 auto-enrolled students from `CSE — 2022-23`, Add Backlog preview, Drop/Restore, Safe Delete).

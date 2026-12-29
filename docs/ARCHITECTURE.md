@@ -95,6 +95,7 @@ ClassLens/
 | `GET /api/v1/batches` | `teacher` | — | `[{"batch_id": int, "department": str, "batch_name": str, "student_count": int}]` | `200`, `401`, `403` |
 | `GET /api/v1/batches/{batch_id}/students` | `teacher` | — | `[{"student_id": int, "registration_no": str, "official_name": str, "id_photo_url": str\|null, "verification_status": str}]` | `200`, `401`, `403`, `404` |
 | `POST /api/v1/batches/{batch_id}/students` | `teacher` | `multipart/form-data` or JSON: `official_name` (str), `registration_no` (str), optional `photo` (file) | `{"student_id": int, "registration_no": str, "official_name": str, "id_photo_url": str\|null, "verification_status": str}` | `201`, `400`, `401`, `403`, `404`, `409` |
+| `DELETE /api/v1/batches/{batch_id}/students/{student_id}` | `teacher` | — | `{"deleted": true, "student_id": int}` (hard-deletes student, `course_roster`, `face_templates`, and disk `id_photo_path` when no `attendance_records` exist) | `200`, `401`, `403`, `404`, `409` |
 | `GET /api/v1/media/previews/{filename}` | `teacher` | — | Binary image (`image/jpeg` or `image/png`) | `200`, `401`, `403`, `404` |
 | `GET /api/v1/media/students/{student_id}/id-photo` | `teacher` | — | Binary image (`image/jpeg` or `image/png`) | `200`, `401`, `403`, `404` |
 
@@ -103,7 +104,10 @@ ClassLens/
 | :--- | :--- | :--- | :--- | :--- |
 | `POST /api/v1/courses` | `teacher` | `{"course_code": str, "course_name": str, "batch_id": int, "course_start_date": "YYYY-MM-DD"}` | `{"course_id": int, "course_code": str, "course_name": str, "batch_id": int, "course_start_date": str, "enrolled_count": int}` | `201`, `400`, `401`, `403`, `404` |
 | `GET /api/v1/courses` | `teacher` | — | `[{"course_id": int, "course_code": str, "course_name": str, "batch_id": int, "course_start_date": str}]` | `200`, `401`, `403` |
-| `GET /api/v1/courses/{course_id}/roster` | `teacher` (owner) | — | `[{"student_id": int, "registration_no": str, "official_name": str, "effective_from": str, "status": str}]` | `200`, `401`, `403`, `404` |
+| `GET /api/v1/courses/{course_id}/roster` | `teacher` (owner) | — | `[{"student_id": int, "registration_no": str, "official_name": str, "id_photo_url": str\|null, "effective_from": str, "status": str}]` | `200`, `401`, `403`, `404` |
+| `POST /api/v1/courses/{course_id}/roster` | `teacher` (owner) | `{"registration_no": str, "effective_from": "YYYY-MM-DD"\|null}` | `{"student_id": int, "registration_no": str, "official_name": str, "id_photo_url": str\|null, "effective_from": str, "status": str}` | `201`, `400`, `401`, `403`, `404`, `409` |
+| `PATCH /api/v1/courses/{course_id}/roster/{student_id}` | `teacher` (owner) | `{"status": "active"\|"dropped"}` | `{"student_id": int, "registration_no": str, "official_name": str, "id_photo_url": str\|null, "effective_from": str, "status": str}` | `200`, `400`, `401`, `403`, `404` |
+| `GET /api/v1/students/lookup?registration_no=<reg_no>` | `teacher` | Query `registration_no` | `{"student_id": int, "registration_no": str, "official_name": str, "department": str, "batch_name": str, "batch_id": int, "id_photo_url": str\|null, "verification_status": str}` | `200`, `400`, `401`, `403`, `404` |
 
 ### Phases 4–5 `[PLANNED - Phases 4–5]` — Identity Check & Live Face Enrollment
 | Method & Path | Role | Request | Response (`200`/`201`) | Status Codes |

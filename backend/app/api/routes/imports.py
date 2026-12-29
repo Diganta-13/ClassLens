@@ -120,6 +120,31 @@ async def add_manual_student(
     return student
 
 
+@router.delete("/batches/{batch_id}/students/{student_id}")
+def delete_batch_student(
+    batch_id: int,
+    student_id: int,
+    _: User = Depends(require_role("teacher")),
+    db: Session = Depends(get_db),
+) -> dict[str, bool | int]:
+    deleted, err = pdf_import_service.delete_batch_student(
+        batch_id=batch_id,
+        student_id=student_id,
+        db=db,
+    )
+    if err == "not_found":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Student not found in this batch",
+        )
+    if err == "has_attendance":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Student has attendance history and cannot be deleted; drop them from the course roster instead",
+        )
+    return {"deleted": deleted, "student_id": student_id}
+
+
 @router.get("/media/previews/{filename}")
 def get_preview_photo(
     filename: str,

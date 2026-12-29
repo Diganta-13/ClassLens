@@ -107,6 +107,54 @@ class _BatchStudentsScreenState extends State<BatchStudentsScreen> {
     );
   }
 
+  Future<void> _confirmDeleteStudent(BatchStudent student) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete student from batch?'),
+        content: Text(
+          'Remove ${student.officialName} (${student.registrationNo}) from this batch?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await widget.batchImportService.deleteBatchStudent(
+        batchId: widget.batch.batchId,
+        studentId: student.studentId,
+      );
+      if (!mounted) return;
+      await _loadStudents();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${student.officialName} deleted from batch.')),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message)),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Failed to delete student.')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -217,6 +265,14 @@ class _BatchStudentsScreenState extends State<BatchStudentsScreen> {
                           ),
                         ],
                       ),
+                    ),
+                    IconButton(
+                      onPressed: () => _confirmDeleteStudent(student),
+                      icon: Icon(
+                        Icons.delete_outline,
+                        color: Colors.red.shade700,
+                      ),
+                      tooltip: 'Delete student',
                     ),
                   ],
                 ),

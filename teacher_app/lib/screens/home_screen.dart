@@ -2,14 +2,17 @@ import 'package:material_ui/material_ui.dart';
 
 import '../services/api_service.dart';
 import '../services/batch_import_service.dart';
+import '../services/course_service.dart';
 import 'batch_pdf_import_screen.dart';
 import 'batches_screen.dart';
+import 'courses_screen.dart';
 
 class TeacherHomeScreen extends StatelessWidget {
   final AuthUser user;
   final ApiService apiService;
   final VoidCallback onLogout;
   final BatchImportService? batchImportService;
+  final CourseService? courseService;
 
   const TeacherHomeScreen({
     super.key,
@@ -17,6 +20,7 @@ class TeacherHomeScreen extends StatelessWidget {
     required this.apiService,
     required this.onLogout,
     this.batchImportService,
+    this.courseService,
   });
 
   @override
@@ -94,11 +98,30 @@ class TeacherHomeScreen extends StatelessWidget {
               },
             ),
           ),
-          const Card(
+          Card(
+            clipBehavior: Clip.antiAlias,
             child: ListTile(
-              leading: Icon(Icons.class_),
-              title: Text('Courses & Full Batch Roster'),
-              subtitle: Text('Available in Phase 3'),
+              leading: const Icon(Icons.class_),
+              title: const Text('Courses & Full Batch Roster'),
+              subtitle: const Text(
+                'Create courses & view full batch rosters',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                final resolvedCourseService =
+                    courseService ?? CourseService(apiService: apiService);
+                final resolvedImportService =
+                    batchImportService ??
+                    BatchImportService(apiService: apiService);
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => CoursesScreen(
+                      courseService: resolvedCourseService,
+                      batchImportService: resolvedImportService,
+                    ),
+                  ),
+                );
+              },
             ),
           ),
           const Card(

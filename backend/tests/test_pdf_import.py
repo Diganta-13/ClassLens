@@ -195,4 +195,66 @@ def test_pdf_import_workflow(tmp_path, monkeypatch):
     )
     assert res_dup.status_code == 409
 
+    # 8. Safe batch student delete (403 student, 200 delete, 404 repeat, 409 with attendance)
+    manual_student_id = res_manual.json()["student_id"]
+    assert client.delete(
+        f"/api/v1/batches/{batch_id}/students/{manual_student_id}",
+        headers=s_headers,
+    ).status_code == 403
+
+    del_res = client.delete(
+        f"/api/v1/batches/{batch_id}/students/{manual_student_id}",
+        headers=t_headers,
+    )
+    assert del_res.status_code == 200
+    assert del_res.json() == {"deleted": True, "student_id": manual_student_id}
+
+    assert client.delete(
+        f"/api/v1/batches/{batch_id}/students/{manual_student_id}",
+        headers=t_headers,
+    ).status_code == 404
+
+    # Seed an attendance record for remaining student -> 409 Conflict
+    from app.models.models import AttendanceRecord, AttendanceSession, ClassroomDisplay, Course
+    from datetime import date
+
+    remaining_student_id = students[0]["student_id"]
+    db = TestingSessionLocal()
+    try:
+        teacher_user_id = client.get("/api/v1/auth/me", headers=t_headers).json()["user_id"]
+        course = Course(
+            course_code="CSE-101",
+            course_name="Intro",
+            teacher_id=teacher_user_id,
+            batch_id=batch_id,
+            course_start_date=date(2026, 12, 1),
+        )
+        display = ClassroomDisplay(board_identifier="BOARD-DEL-TEST", teacher_id=teacher_user_id)
+        db.add_all([course, display])
+        db.flush()
+        session = AttendanceSession(
+            course_id=course.course_id,
+            display_id=display.display_id,
+            duration_minutes=10,
+            qr_refresh_seconds=30,
+            lifecycle_state="finalized",
+        )
+        db.add(session)
+        db.flush()
+        db.add(
+            AttendanceRecord(
+                student_id=remaining_student_id,
+                session_id=session.session_id,
+                status="Present",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    assert client.delete(
+        f"/api/v1/batches/{batch_id}/students/{remaining_student_id}",
+        headers=t_headers,
+    ).status_code == 409
+
     config.get_settings.cache_clear()
