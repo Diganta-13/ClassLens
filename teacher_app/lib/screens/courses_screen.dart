@@ -4,6 +4,7 @@ import '../models/course_models.dart';
 import '../services/api_service.dart';
 import '../services/batch_import_service.dart';
 import '../services/course_service.dart';
+import 'course_roster_screen.dart';
 import 'create_course_screen.dart';
 
 class CoursesScreen extends StatefulWidget {
@@ -107,8 +108,14 @@ class _CoursesScreenState extends State<CoursesScreen> {
       callback(course, batchLabel);
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Course roster view coming next')),
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => CourseRosterScreen(
+          course: course,
+          batchLabel: batchLabel,
+          courseService: widget.courseService,
+        ),
+      ),
     );
   }
 
