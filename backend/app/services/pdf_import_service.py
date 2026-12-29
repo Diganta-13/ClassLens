@@ -13,6 +13,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models.models import Batch, BatchImport, Student
+from app.services.course_service import auto_enroll_student_in_batch_courses
 from app.schemas.imports import (
     BatchSummary,
     PdfConfirmRequest,
@@ -402,6 +403,7 @@ def confirm_import(
                 promoted = _promote_preview_photo(item.id_photo_preview_url, previews_dir, id_photos_dir)
                 if promoted:
                     existing.id_photo_path = promoted
+                auto_enroll_student_in_batch_courses(db, batch.batch_id, existing.student_id)
                 updated += 1
             else:
                 skipped += 1
@@ -416,6 +418,8 @@ def confirm_import(
             verification_status="pending" if photo_path else "pending_manual_review",
         )
         db.add(student)
+        db.flush()
+        auto_enroll_student_in_batch_courses(db, batch.batch_id, student.student_id)
         created += 1
 
     batch_import = BatchImport(
@@ -516,6 +520,8 @@ def add_manual_student(
         verification_status="pending" if photo_path else "pending_manual_review",
     )
     db.add(student)
+    db.flush()
+    auto_enroll_student_in_batch_courses(db, batch_id, student.student_id)
     db.commit()
     db.refresh(student)
 
