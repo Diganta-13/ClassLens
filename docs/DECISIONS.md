@@ -9,6 +9,7 @@
 6. **Late-Added Student Rule**: Students added after course start are auto-enrolled and marked `Absent` for earlier finalized sessions (no late-joining exemption).
 7. **Simple Session Lifecycle**: `Scheduled -> Active -> Closed to new scans -> Teacher Review -> Finalized` (or `Cancelled`). No complex pause/resume.
 8. **Excel Format**: `Registration No.`, `Student Name`, one column per finalized class date (`P`/`A`), and `Attendance %` as the final column.
+9. **Backlog / Repeater Enrollment & Safe Dropout Delete (Phase 3.5)**: Teachers can individually enroll an existing student from any batch into a single course roster (`POST /api/v1/courses/{course_id}/roster`) without affecting other courses, and toggle roster status between `active` and `dropped` (`PATCH /api/v1/courses/{course_id}/roster/{student_id}`). Batch student hard-delete (`DELETE /api/v1/batches/{batch_id}/students/{student_id}`) is allowed only when the student has no `attendance_records` (also cleaning up `course_roster`, `face_templates`, and disk photo); otherwise return `409 Conflict` so historical attendance is preserved.
 
 ## Unresolved Decisions (To Be Finalized During Implementation)
 1. **OCR Engine Choice**: Adopted **PyMuPDF-first** native text + image/region extraction with **Tesseract (`pytesseract`) fallback** for scanned pages (gracefully handling missing system Tesseract binary with a warning). `PaddleOCR` remains optional if noisy scanned PDFs require higher accuracy.

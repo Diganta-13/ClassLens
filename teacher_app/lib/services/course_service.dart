@@ -82,6 +82,62 @@ class CourseService {
         .toList();
   }
 
+  Future<RosterStudent> addRosterStudent({
+    required int courseId,
+    required String registrationNo,
+    String? effectiveFrom,
+  }) async {
+    final headers = await authHeaders(jsonContent: true);
+    final uri = Uri.parse('${ApiConfig.coursesBaseUrl}/$courseId/roster');
+    final trimmedDate = effectiveFrom?.trim();
+    final payload = <String, dynamic>{
+      'registration_no': registrationNo.trim(),
+      if (trimmedDate != null && trimmedDate.isNotEmpty)
+        'effective_from': trimmedDate,
+    };
+
+    final response = await _send(
+      () => _client.post(uri, headers: headers, body: jsonEncode(payload)),
+    );
+    _ensureSuccess(response, fallback: 'Failed to add student to roster');
+
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    return RosterStudent.fromJson(data);
+  }
+
+  Future<StudentLookupResult> lookupStudentByRegistrationNo(
+    String registrationNo,
+  ) async {
+    final headers = await authHeaders(jsonContent: true);
+    final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/students/lookup')
+        .replace(queryParameters: {'registration_no': registrationNo.trim()});
+
+    final response = await _send(() => _client.get(uri, headers: headers));
+    _ensureSuccess(response, fallback: 'Failed to look up student');
+
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    return StudentLookupResult.fromJson(data);
+  }
+
+  Future<RosterStudent> updateRosterStatus({
+    required int courseId,
+    required int studentId,
+    required String status,
+  }) async {
+    final headers = await authHeaders(jsonContent: true);
+    final uri =
+        Uri.parse('${ApiConfig.coursesBaseUrl}/$courseId/roster/$studentId');
+    final payload = {'status': status};
+
+    final response = await _send(
+      () => _client.patch(uri, headers: headers, body: jsonEncode(payload)),
+    );
+    _ensureSuccess(response, fallback: 'Failed to update roster status');
+
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    return RosterStudent.fromJson(data);
+  }
+
   Future<http.Response> _send(
     Future<http.Response> Function() request,
   ) async {

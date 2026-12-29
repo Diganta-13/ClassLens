@@ -179,4 +179,163 @@ def test_courses_full_batch_enrollment_and_late_add(tmp_path, monkeypatch):
     ]
     assert all(s["effective_from"] == "2026-12-01" for s in final_roster.json())
 
+    # 9. Backlog student from another batch added to ONLY one course
+    batch_b_res = client.post(
+        "/api/v1/imports/pdf/confirm",
+        headers=t1_headers,
+        json={
+            "department": "CSE",
+            "batch_name": "2021-22",
+            "duplicate_resolution": "skip",
+            "students": [
+                {"registration_no": "2021331001", "official_name": "Backlog Student"},
+            ],
+        },
+    )
+    assert batch_b_res.status_code == 201
+
+    course_2_res = client.post(
+        "/api/v1/courses",
+        headers=t1_headers,
+        json={
+            "course_code": "CSE-351",
+            "course_name": "Other Course",
+            "batch_id": batch_id,
+            "course_start_date": "2026-12-05",
+        },
+    )
+    assert course_2_res.status_code == 201
+    course_2_id = course_2_res.json()["course_id"]
+
+    # Add backlog student to course_id only
+    backlog_res = client.post(
+        f"/api/v1/courses/{course_id}/roster",
+        headers=t1_headers,
+        json={"registration_no": "2021331001", "effective_from": "2026-12-10"},
+    )
+    assert backlog_res.status_code == 201
+    backlog_data = backlog_res.json()
+    assert backlog_data["registration_no"] == "2021331001"
+    assert backlog_data["effective_from"] == "2026-12-10"
+    assert backlog_data["status"] == "active"
+    backlog_student_id = backlog_data["student_id"]
+
+    # Not in course_2_id
+    c2_roster = client.get(f"/api/v1/courses/{course_2_id}/roster", headers=t1_headers).json()
+    assert "2021331001" not in [s["registration_no"] for s in c2_roster]
+
+    # Duplicate 409, unknown reg_no 404, non-owner 403, student 403
+    assert client.post(
+        f"/api/v1/courses/{course_id}/roster",
+        headers=t1_headers,
+        json={"registration_no": "2021331001"},
+    ).status_code == 409
+    assert client.post(
+        f"/api/v1/courses/{course_id}/roster",
+        headers=t1_headers,
+        json={"registration_no": "9999999999"},
+    ).status_code == 404
+    assert client.post(
+        f"/api/v1/courses/{course_id}/roster",
+        headers=t2_headers,
+        json={"registration_no": "2021331001"},
+    ).status_code == 403
+    assert client.post(
+        f"/api/v1/courses/{course_id}/roster",
+        headers=s_headers,
+        json={"registration_no": "2021331001"},
+    ).status_code == 403
+
+    # 10. Drop -> restore roster student via PATCH
+    drop_res = client.patch(
+        f"/api/v1/courses/{course_id}/roster/{backlog_student_id}",
+        headers=t1_headers,
+        json={"status": "dropped"},
+    )
+    assert drop_res.status_code == 200
+    assert drop_res.json()["status"] == "dropped"
+
+    restore_res = client.patch(
+        f"/api/v1/courses/{course_id}/roster/{backlog_student_id}",
+        headers=t1_headers,
+        json={"status": "active"},
+    )
+    assert restore_res.status_code == 200
+    assert restore_res.json()["status"] == "active"
+
+    assert client.patch(
+        f"/api/v1/courses/{course_id}/roster/{backlog_student_id}",
+        headers=t2_headers,
+        json={"status": "dropped"},
+    ).status_code == 403
+
+    # 11. Shared-DB student lookup across batches & teachers + id_photo_url
+    import io
+    from PIL import Image
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (50, 50), color=(20, 120, 180)).save(img_buf, format="JPEG")
+    photo_bytes = img_buf.getvalue()
+
+    other_batch_res = client.post(
+        "/api/v1/imports/pdf/confirm",
+        headers=t2_headers,
+        json={
+            "department": "EEE",
+            "batch_name": "2021-22",
+            "duplicate_resolution": "skip",
+            "students": [
+                {"registration_no": "2021441009", "official_name": "Cross Teacher Temp"},
+            ],
+        },
+    )
+    other_batch_id = other_batch_res.json()["batch_id"]
+    with_photo_res = client.post(
+        f"/api/v1/batches/{other_batch_id}/students",
+        headers=t2_headers,
+        data={"official_name": "Cross Teacher Student", "registration_no": "2021441010"},
+        files={"photo": ("id.jpg", photo_bytes, "image/jpeg")},
+    )
+    assert with_photo_res.status_code == 201
+    expected_photo_url = with_photo_res.json()["id_photo_url"]
+    assert expected_photo_url is not None
+
+    # Teacher 1 looks up student imported by Teacher 2
+    lookup_ok = client.get(
+        "/api/v1/students/lookup?registration_no=2021441010",
+        headers=t1_headers,
+    )
+    assert lookup_ok.status_code == 200
+    assert lookup_ok.json()["department"] == "EEE"
+    assert lookup_ok.json()["batch_name"] == "2021-22"
+    assert lookup_ok.json()["id_photo_url"] == expected_photo_url
+
+    # 404 unknown, 400 blank, 403 student
+    assert client.get(
+        "/api/v1/students/lookup?registration_no=0000000000",
+        headers=t1_headers,
+    ).status_code == 404
+    assert client.get(
+        "/api/v1/students/lookup?registration_no=%20%20",
+        headers=t1_headers,
+    ).status_code == 400
+    assert client.get(
+        "/api/v1/students/lookup?registration_no=2021441010",
+        headers=s_headers,
+    ).status_code == 403
+
+    # POST & GET roster return id_photo_url
+    add_with_photo = client.post(
+        f"/api/v1/courses/{course_id}/roster",
+        headers=t1_headers,
+        json={"registration_no": "2021441010"},
+    )
+    assert add_with_photo.status_code == 201
+    assert add_with_photo.json()["id_photo_url"] == expected_photo_url
+
+    roster_after = client.get(f"/api/v1/courses/{course_id}/roster", headers=t1_headers).json()
+    matched = [s for s in roster_after if s["registration_no"] == "2021441010"]
+    assert len(matched) == 1
+    assert matched[0]["id_photo_url"] == expected_photo_url
+
     config.get_settings.cache_clear()

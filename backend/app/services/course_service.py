@@ -3,11 +3,18 @@ from sqlalchemy.orm import Session
 
 from app.models.models import Batch, Course, CourseRoster, Student, User
 from app.schemas.courses import (
+    AddRosterStudentRequest,
     CourseCreateRequest,
     CourseCreateResponse,
     CourseListItem,
     CourseRosterStudent,
+    StudentLookupResponse,
+    UpdateRosterStatusRequest,
 )
+
+
+def _student_id_photo_url(student: Student) -> str | None:
+    return f"/api/v1/media/students/{student.student_id}/id-photo" if student.id_photo_path else None
 
 
 def create_course_with_full_batch_enrollment(
@@ -114,6 +121,7 @@ def get_course_roster(
             student_id=student.student_id,
             registration_no=student.registration_no,
             official_name=student.official_name,
+            id_photo_url=_student_id_photo_url(student),
             effective_from=roster.effective_from.isoformat(),
             status=roster.status,
         )
@@ -153,3 +161,155 @@ def auto_enroll_student_in_batch_courses(
         added += 1
 
     return added
+
+
+def add_student_to_course_roster(
+    db: Session,
+    teacher: User,
+    course_id: int,
+    payload: AddRosterStudentRequest,
+) -> CourseRosterStudent:
+    """Add an existing student (from any batch) to a single course roster."""
+    course = db.query(Course).filter(Course.course_id == course_id).first()
+    if course is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Course not found",
+        )
+    if course.teacher_id != teacher.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to modify this course roster",
+        )
+
+    student = (
+        db.query(Student)
+        .filter(Student.registration_no == payload.registration_no)
+        .first()
+    )
+    if student is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No student found with this registration number",
+        )
+
+    existing = (
+        db.query(CourseRoster)
+        .filter(
+            CourseRoster.course_id == course_id,
+            CourseRoster.student_id == student.student_id,
+        )
+        .first()
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Student is already enrolled in this course",
+        )
+
+    effective_date = payload.effective_from or course.course_start_date
+    roster = CourseRoster(
+        course_id=course_id,
+        student_id=student.student_id,
+        effective_from=effective_date,
+        status="active",
+    )
+    db.add(roster)
+    db.commit()
+    db.refresh(roster)
+
+    return CourseRosterStudent(
+        student_id=student.student_id,
+        registration_no=student.registration_no,
+        official_name=student.official_name,
+        id_photo_url=_student_id_photo_url(student),
+        effective_from=roster.effective_from.isoformat(),
+        status=roster.status,
+    )
+
+
+def update_roster_student_status(
+    db: Session,
+    teacher: User,
+    course_id: int,
+    student_id: int,
+    payload: UpdateRosterStatusRequest,
+) -> CourseRosterStudent:
+    """Update a student's enrollment status (active/dropped) in a course roster."""
+    course = db.query(Course).filter(Course.course_id == course_id).first()
+    if course is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Course not found",
+        )
+    if course.teacher_id != teacher.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to modify this course roster",
+        )
+
+    row = (
+        db.query(CourseRoster, Student)
+        .join(Student, Student.student_id == CourseRoster.student_id)
+        .filter(
+            CourseRoster.course_id == course_id,
+            CourseRoster.student_id == student_id,
+        )
+        .first()
+    )
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Student not found in this course roster",
+        )
+
+    roster, student = row
+    roster.status = payload.status
+    db.commit()
+    db.refresh(roster)
+
+    return CourseRosterStudent(
+        student_id=student.student_id,
+        registration_no=student.registration_no,
+        official_name=student.official_name,
+        id_photo_url=_student_id_photo_url(student),
+        effective_from=roster.effective_from.isoformat(),
+        status=roster.status,
+    )
+
+
+def lookup_student_by_registration_no(
+    db: Session,
+    registration_no: str,
+) -> StudentLookupResponse:
+    """Look up a student across ALL batches in the shared database by registration_no."""
+    reg_clean = registration_no.strip()
+    if not reg_clean:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="registration_no must not be blank",
+        )
+
+    row = (
+        db.query(Student, Batch)
+        .join(Batch, Batch.batch_id == Student.batch_id)
+        .filter(Student.registration_no == reg_clean)
+        .first()
+    )
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Not found in shared database",
+        )
+
+    student, batch = row
+    return StudentLookupResponse(
+        student_id=student.student_id,
+        registration_no=student.registration_no,
+        official_name=student.official_name,
+        department=batch.department,
+        batch_name=batch.batch_name,
+        batch_id=batch.batch_id,
+        id_photo_url=_student_id_photo_url(student),
+        verification_status=student.verification_status,
+    )

@@ -12,7 +12,7 @@ import pytesseract
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.models.models import Batch, BatchImport, Student
+from app.models.models import AttendanceRecord, Batch, BatchImport, CourseRoster, FaceTemplate, Student
 from app.services.course_service import auto_enroll_student_in_batch_courses
 from app.schemas.imports import (
     BatchSummary,
@@ -535,3 +535,40 @@ def add_manual_student(
         ),
         None,
     )
+
+
+def delete_batch_student(
+    batch_id: int,
+    student_id: int,
+    db: Session,
+) -> tuple[bool, str | None]:
+    """Hard-delete a student from a batch if they have no attendance records."""
+    student = (
+        db.query(Student)
+        .filter(Student.student_id == student_id, Student.batch_id == batch_id)
+        .first()
+    )
+    if student is None:
+        return False, "not_found"
+
+    has_attendance = (
+        db.query(AttendanceRecord.record_id)
+        .filter(AttendanceRecord.student_id == student_id)
+        .first()
+    )
+    if has_attendance is not None:
+        return False, "has_attendance"
+
+    photo_path = student.id_photo_path
+    db.query(CourseRoster).filter(CourseRoster.student_id == student_id).delete()
+    db.query(FaceTemplate).filter(FaceTemplate.student_id == student_id).delete()
+    db.delete(student)
+    db.commit()
+
+    if photo_path:
+        try:
+            Path(photo_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    return True, None

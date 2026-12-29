@@ -67,6 +67,7 @@ class RosterStudent {
   final int studentId;
   final String registrationNo;
   final String officialName;
+  final String? idPhotoUrl;
   final String effectiveFrom;
   final String status;
 
@@ -74,6 +75,7 @@ class RosterStudent {
     required this.studentId,
     required this.registrationNo,
     required this.officialName,
+    this.idPhotoUrl,
     required this.effectiveFrom,
     required this.status,
   });
@@ -83,8 +85,44 @@ class RosterStudent {
       studentId: json['student_id'] as int,
       registrationNo: json['registration_no'] as String,
       officialName: json['official_name'] as String,
+      idPhotoUrl: json['id_photo_url'] as String?,
       effectiveFrom: json['effective_from'] as String,
       status: json['status'] as String,
+    );
+  }
+}
+
+class StudentLookupResult {
+  final int studentId;
+  final String registrationNo;
+  final String officialName;
+  final String department;
+  final String batchName;
+  final int batchId;
+  final String? idPhotoUrl;
+  final String verificationStatus;
+
+  const StudentLookupResult({
+    required this.studentId,
+    required this.registrationNo,
+    required this.officialName,
+    required this.department,
+    required this.batchName,
+    required this.batchId,
+    this.idPhotoUrl,
+    required this.verificationStatus,
+  });
+
+  factory StudentLookupResult.fromJson(Map<String, dynamic> json) {
+    return StudentLookupResult(
+      studentId: json['student_id'] as int,
+      registrationNo: json['registration_no'] as String,
+      officialName: json['official_name'] as String,
+      department: json['department'] as String,
+      batchName: json['batch_name'] as String,
+      batchId: json['batch_id'] as int,
+      idPhotoUrl: json['id_photo_url'] as String?,
+      verificationStatus: json['verification_status'] as String,
     );
   }
 }

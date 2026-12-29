@@ -156,6 +156,21 @@ class BatchImportService {
     return BatchStudent.fromJson(data);
   }
 
+  Future<void> deleteBatchStudent({
+    required int batchId,
+    required int studentId,
+  }) async {
+    final headers = await authHeaders(jsonContent: true);
+    final uri = Uri.parse(
+      '${ApiConfig.batchesBaseUrl}/$batchId/students/$studentId',
+    );
+
+    final response = await _sendJson(
+      () => _client.delete(uri, headers: headers),
+    );
+    _ensureSuccess(response, fallback: 'Failed to delete student');
+  }
+
   Future<http.Response> _sendJson(
     Future<http.Response> Function() request,
   ) async {
