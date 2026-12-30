@@ -1,15 +1,19 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../services/api_service.dart';
+import '../services/identity_service.dart';
+import 'registration_lookup_screen.dart';
 
 class StudentLoginScreen extends StatefulWidget {
   final ApiService apiService;
   final void Function(AuthUser user) onLoginSuccess;
+  final IdentityService? identityService;
 
   const StudentLoginScreen({
     super.key,
     required this.apiService,
     required this.onLoginSuccess,
+    this.identityService,
   });
 
   @override
@@ -145,6 +149,26 @@ class _StudentLoginScreenState extends State<StudentLoginScreen> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Text('Sign In'),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton(
+                    onPressed: _isLoading
+                        ? null
+                        : () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => RegistrationLookupScreen(
+                                  identityService:
+                                      widget.identityService ??
+                                      IdentityService(),
+                                ),
+                              ),
+                            );
+                          },
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                    ),
+                    child: const Text('Claim & Verify Student Account'),
                   ),
                 ],
               ),

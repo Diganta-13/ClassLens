@@ -1,15 +1,19 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../services/api_service.dart';
+import '../services/identity_service.dart';
+import 'registration_lookup_screen.dart';
 
 class StudentHomeScreen extends StatelessWidget {
   final AuthUser user;
   final VoidCallback onLogout;
+  final IdentityService? identityService;
 
   const StudentHomeScreen({
     super.key,
     required this.user,
     required this.onLogout,
+    this.identityService,
   });
 
   @override
@@ -41,11 +45,24 @@ class StudentHomeScreen extends StatelessWidget {
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 8),
-          const Card(
+          Card(
+            clipBehavior: Clip.antiAlias,
             child: ListTile(
-              leading: Icon(Icons.verified_user),
-              title: Text('Face Enrollment'),
-              subtitle: Text('Available in Phases 4–5'),
+              leading: const Icon(Icons.verified_user),
+              title: const Text('Identity Verification'),
+              subtitle: const Text(
+                'Verify student record (Face enrollment in Phase 5)',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => RegistrationLookupScreen(
+                      identityService: identityService ?? IdentityService(),
+                    ),
+                  ),
+                );
+              },
             ),
           ),
           const Card(
