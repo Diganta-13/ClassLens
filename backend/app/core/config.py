@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     media_root: str = "media"
     cors_origins: str = "*"
 
+    # Provisional face verification thresholds (calibrate on real samples in Phases 4–5)
+    face_verify_threshold: float = 0.65
+    face_review_threshold: float = 0.45
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

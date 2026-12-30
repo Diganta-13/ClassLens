@@ -13,6 +13,6 @@
 
 ## Unresolved Decisions (To Be Finalized During Implementation)
 1. **OCR Engine Choice**: Adopted **PyMuPDF-first** native text + image/region extraction with **Tesseract (`pytesseract`) fallback** for scanned pages (gracefully handling missing system Tesseract binary with a warning). `PaddleOCR` remains optional if noisy scanned PDFs require higher accuracy.
-2. **Face Matching Thresholds**: Exact cosine/Euclidean similarity thresholds for auto-verify, `Pending Review`, and reject (must be calibrated with genuine and different-person test samples in Phases 4–5).
+2. **Face Matching Thresholds**: Provisional defaults set in `.env.example` / `config.py`: `FACE_VERIFY_THRESHOLD=0.65` (`verified`) and `FACE_REVIEW_THRESHOLD=0.45` (`pending_review`; below -> `rejected`). Must be calibrated with genuine and different-person test samples in Phases 4–5. **Runtime note**: `facenet-pytorch 2.6.0` pins `numpy<2.0.0,>=1.24.0`, which has no prebuilt wheel on Python 3.14 (conflicts with `numpy 2.5.5`); keep `backend/.venv` clean and run live `torch`/`facenet-pytorch` inference on Python 3.11/3.12 deployment runtime via the injectable `FaceEngine` interface in `backend/app/services/face_service.py`.
 3. **QR Grace Period Duration**: Exact completion grace period (in seconds) when a QR rotates or session ends mid-face-check.
 4. **Hosting Provider**: Specific cloud host for FastAPI + PyTorch + PostgreSQL + Board webpage (must support PyTorch memory/CPU and WebSockets).

@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import auth, courses, health, imports
+from app.api.routes import auth, courses, health, identity, imports
 from app.core.config import get_settings
 from app.db.base import Base
 from app.db.session import engine
@@ -37,3 +37,4 @@ app.include_router(auth.router, prefix="/api/v1")
 app.include_router(imports.router, prefix="/api/v1")
 app.include_router(courses.router, prefix="/api/v1")
 app.include_router(courses.students_router, prefix="/api/v1")
+app.include_router(identity.router, prefix="/api/v1")
