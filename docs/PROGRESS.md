@@ -3,8 +3,8 @@
 > **Tracking Rule**: A phase is marked `Done` in **Phase Status** ONLY after **both** Backend and Frontend PRs are merged into `dev`, end-to-end tested together, and merged into `main`.  
 > **Ownership**: Only **Diganta** updates `docs/PROGRESS.md` to avoid merge conflicts. **Trisha** summarizes her completed UI/client work in her PR description.
 
-**Current Phase**: Phase 3 — Course Roster (Complete)  
-**Next Phase**: Phase 4 — Identity Check (Registration lookup, liveness, ID-photo comparison)
+**Current Phase**: Phase 4 — Identity Check (Complete)  
+**Next Phase**: Phase 5 — Face Enrollment (5–8 quality-selected live frames -> `InceptionResnetV1` 512-dim template in `face_templates`, plus Python 3.11/3.12 ML runtime setup)
 
 ## Phase Status
 
@@ -15,7 +15,7 @@
 | 1.5. Mobile & Backend Integration | `Done` | `Done` | `Done` | Teacher & Student login/dashboards, `ApiService`, role-restricted login, production teacher-registration guard |
 | 2. PDF Import | `Done` | `Done` | `Done` | PyMuPDF + OCR, card crop, preview, duplicate check |
 | 3. Course Roster | `Done` | `Done` | `Done` | Course creation + Full Batch Enrollment |
-| 4. Identity Check | `Done (dev)` | `Not Started` | `In Progress` | Registration lookup, liveness, ID-photo comparison |
+| 4. Identity Check | `Done` | `Done` | `Done` | Registration lookup, liveness, ID-photo comparison |
 | 5. Face Enrollment | `Not Started` | `Not Started` | `Not Started` | Live stream quality scoring, 5–8 frames, template storage |
 | 6. Board Pairing | `Not Started` | `Not Started` | `Not Started` | Board webpage, pairing QR/code |
 | 7. Dynamic QR | `Not Started` | `Not Started` | `Not Started` | WebSocket rotating QR, configurable timing |
@@ -31,3 +31,4 @@
 - **Phase 3.5 (Backlog Enrollment & Safe Batch Delete)**: Added `POST /api/v1/courses/{course_id}/roster`, `PATCH /api/v1/courses/{course_id}/roster/{student_id}`, and `DELETE /api/v1/batches/{batch_id}/students/{student_id}` (`409 Conflict` if student has attendance history) with matching Teacher App UI (`Add Backlog` FAB, `Drop/Restore` menu, `Delete` button with confirmation dialog).
 - **Phase 3 Complete (E2E & Polish)**: Frontend PR #5 merged into `dev`. Added `id_photo_url` to `CourseRosterStudent`, `GET /api/v1/students/lookup?registration_no=...` shared-DB cross-batch lookup, authenticated roster portrait thumbnails, and live lookup preview inside the `Add Backlog` dialog. Verified E2E (`CSE-350`, 46 auto-enrolled students from `CSE — 2022-23`, Add Backlog preview, Drop/Restore, Safe Delete).
 - **Phase 4 Backend (Diganta)**: Implemented `backend/app/services/face_service.py` (injectable `FaceEngine`, lazy `FacenetPyTorchEngine`, Pillow/NumPy `evaluate_frame_quality` and `cosine_similarity`), `backend/app/schemas/identity.py`, and `backend/app/api/routes/identity.py` (`GET /api/v1/students/lookup/{registration_no}`, `POST /api/v1/students/verify-identity`). Provisional thresholds: `FACE_VERIFY_THRESHOLD=0.65`, `FACE_REVIEW_THRESHOLD=0.45`. `pytest -v`: 6 passed.
+- **Phase 4 E2E Verification**: Frontend PR #8 (`student_app/`) merged into `dev`. Verified live on Pixel 7: public registration lookup, hands-free 4-step KYC auto-liveness (`google_mlkit_face_detection`: Look Straight -> Blink -> Turn Left -> Turn Right + Restart + 25s Teacher Review fallback), and safe `pending_review` routing while Python 3.14 dev venv awaits Python 3.12 ML runtime in Phase 5.

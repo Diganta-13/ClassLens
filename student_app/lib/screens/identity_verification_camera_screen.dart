@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:camera/camera.dart';
+import 'package:flutter/services.dart';
+import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/identity_models.dart';
 import '../services/api_service.dart';
 import '../services/identity_service.dart';
+import '../services/liveness_state_machine.dart';
 
 class IdentityVerificationCameraScreen extends StatefulWidget {
   final StudentLookupResult student;
@@ -13,6 +17,7 @@ class IdentityVerificationCameraScreen extends StatefulWidget {
   final int maxRetries;
   final Future<List<String>> Function()? testFrameCapture;
   final bool simulatePermissionDenied;
+  final Duration fallbackDelay;
 
   const IdentityVerificationCameraScreen({
     super.key,
@@ -21,6 +26,7 @@ class IdentityVerificationCameraScreen extends StatefulWidget {
     this.maxRetries = 3,
     this.testFrameCapture,
     this.simulatePermissionDenied = false,
+    this.fallbackDelay = const Duration(seconds: 25),
   });
 
   @override
@@ -31,22 +37,27 @@ class IdentityVerificationCameraScreen extends StatefulWidget {
 class _IdentityVerificationCameraScreenState
     extends State<IdentityVerificationCameraScreen>
     with WidgetsBindingObserver {
-  static const List<String> _livenessPrompts = [
-    'Look straight at the camera',
-    'Blink naturally',
-    'Turn your head slightly to the side',
-  ];
+  final LivenessStateMachine _liveness = LivenessStateMachine();
+  FaceDetector? _faceDetector;
 
   CameraController? _controller;
+  CameraDescription? _cameraDescription;
   bool _isCameraInitializing = true;
   bool _isCameraReady = false;
+  bool _isStreaming = false;
+  bool _isProcessingFrame = false;
   bool _permissionDenied = false;
   String? _cameraErrorMessage;
 
-  int _currentStep = 0;
+  LivenessRingState _ringState = LivenessRingState.neutral;
+  String _statusMessage = 'Look straight at the camera';
+  bool _showStepPulse = false;
+  bool _showFallbackButton = false;
+  Timer? _fallbackTimer;
+  Timer? _pulseTimer;
+
   int _attempts = 0;
   final List<String> _capturedPaths = [];
-  bool _isCapturing = false;
   bool _isSubmitting = false;
   String? _errorMessage;
   IdentityVerificationResult? _result;
@@ -55,18 +66,57 @@ class _IdentityVerificationCameraScreenState
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (widget.testFrameCapture == null && !widget.simulatePermissionDenied) {
+      _faceDetector = FaceDetector(
+        options: FaceDetectorOptions(
+          enableClassification: true,
+          enableLandmarks: true,
+          enableTracking: true,
+          performanceMode: FaceDetectorMode.fast,
+        ),
+      );
+    }
     _initializeCamera();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _cancelTimers();
+    _stopImageStreamSync();
     final controller = _controller;
     _controller = null;
     controller?.dispose();
+    _faceDetector?.close();
+    _faceDetector = null;
     _deletePathsSilently(_capturedPaths);
     _capturedPaths.clear();
     super.dispose();
+  }
+
+  void _cancelTimers() {
+    _fallbackTimer?.cancel();
+    _fallbackTimer = null;
+    _pulseTimer?.cancel();
+    _pulseTimer = null;
+  }
+
+  void _startFallbackTimer() {
+    _fallbackTimer?.cancel();
+    _fallbackTimer = Timer(widget.fallbackDelay, () {
+      if (mounted && _result == null && !_isSubmitting) {
+        setState(() => _showFallbackButton = true);
+      }
+    });
+  }
+
+  void _stopImageStreamSync() {
+    if (_isStreaming && _controller != null) {
+      _isStreaming = false;
+      try {
+        _controller!.stopImageStream();
+      } catch (_) {}
+    }
   }
 
   @override
@@ -76,14 +126,13 @@ class _IdentityVerificationCameraScreenState
     }
 
     if (state == AppLifecycleState.inactive) {
+      _stopImageStreamSync();
       final controller = _controller;
       if (controller != null) {
         _controller = null;
         controller.dispose();
         if (mounted) {
-          setState(() {
-            _isCameraReady = false;
-          });
+          setState(() => _isCameraReady = false);
         }
       }
     } else if (state == AppLifecycleState.resumed) {
@@ -97,6 +146,12 @@ class _IdentityVerificationCameraScreenState
   }
 
   Future<void> _disposeController() async {
+    if (_isStreaming && _controller != null) {
+      _isStreaming = false;
+      try {
+        await _controller!.stopImageStream();
+      } catch (_) {}
+    }
     final controller = _controller;
     _controller = null;
     if (controller != null) {
@@ -125,6 +180,7 @@ class _IdentityVerificationCameraScreenState
         _permissionDenied = false;
         _cameraErrorMessage = null;
       });
+      _startFallbackTimer();
       return;
     }
 
@@ -152,11 +208,14 @@ class _IdentityVerificationCameraScreenState
         (camera) => camera.lensDirection == CameraLensDirection.front,
         orElse: () => cameras.first,
       );
+      _cameraDescription = selectedCamera;
 
       final controller = CameraController(
         selectedCamera,
         ResolutionPreset.medium,
         enableAudio: false,
+        imageFormatGroup:
+            Platform.isAndroid ? ImageFormatGroup.nv21 : ImageFormatGroup.bgra8888,
       );
 
       await controller.initialize();
@@ -169,6 +228,8 @@ class _IdentityVerificationCameraScreenState
         _controller = controller;
         _isCameraReady = true;
       });
+      await _startStream();
+      _startFallbackTimer();
     } on CameraException catch (e) {
       if (!mounted) return;
       final isDenied = e.code == 'CameraAccessDenied' ||
@@ -189,86 +250,189 @@ class _IdentityVerificationCameraScreenState
       });
     } finally {
       if (mounted) {
-        setState(() {
-          _isCameraInitializing = false;
-        });
+        setState(() => _isCameraInitializing = false);
       }
     }
   }
 
-  Future<void> _captureStep() async {
-    if (_isCapturing || _isSubmitting || !_isCameraReady) return;
+  Future<void> _startStream() async {
+    final controller = _controller;
+    if (controller == null ||
+        !controller.value.isInitialized ||
+        _isStreaming ||
+        _isSubmitting ||
+        _result != null) {
+      return;
+    }
+    _isStreaming = true;
+    try {
+      await controller.startImageStream(_onCameraFrame);
+    } catch (_) {
+      _isStreaming = false;
+    }
+  }
 
-    setState(() {
-      _isCapturing = true;
-      _errorMessage = null;
+  Future<void> _stopStream() async {
+    final controller = _controller;
+    if (controller == null || !_isStreaming) return;
+    _isStreaming = false;
+    try {
+      await controller.stopImageStream();
+    } catch (_) {}
+  }
+
+  InputImage? _toInputImage(CameraImage image) {
+    final description = _cameraDescription;
+    if (description == null) return null;
+
+    final rotation =
+        InputImageRotationValue.fromRawValue(description.sensorOrientation);
+    if (rotation == null) return null;
+
+    final format = InputImageFormatValue.fromRawValue(image.format.raw);
+    if (format == null) return null;
+
+    if (image.planes.isEmpty) return null;
+    final plane = image.planes.first;
+
+    return InputImage.fromBytes(
+      bytes: plane.bytes,
+      metadata: InputImageMetadata(
+        size: Size(image.width.toDouble(), image.height.toDouble()),
+        rotation: rotation,
+        format: format,
+        bytesPerRow: plane.bytesPerRow,
+      ),
+    );
+  }
+
+  Future<void> _onCameraFrame(CameraImage image) async {
+    if (_isProcessingFrame || _isSubmitting || _result != null) return;
+    final detector = _faceDetector;
+    if (detector == null) return;
+
+    _isProcessingFrame = true;
+    try {
+      final inputImage = _toInputImage(image);
+      if (inputImage == null) return;
+
+      final faces = await detector.processImage(inputImage);
+      if (!mounted || _isSubmitting || _result != null) return;
+
+      DetectedFaceFrame frame;
+      if (faces.isEmpty) {
+        frame = DetectedFaceFrame(faceCount: 0, timestamp: DateTime.now());
+      } else if (faces.length > 1) {
+        frame = DetectedFaceFrame(
+          faceCount: faces.length,
+          timestamp: DateTime.now(),
+        );
+      } else {
+        final face = faces.first;
+        final box = face.boundingBox;
+        final rawW = inputImage.metadata?.size.width ?? 1.0;
+        final rawH = inputImage.metadata?.size.height ?? 1.0;
+        final cx = (box.center.dx / rawW).clamp(0.0, 1.0);
+        final cy = (box.center.dy / rawH).clamp(0.0, 1.0);
+        // Front camera yaw sign normalization: positive = user turns left
+        final yaw = face.headEulerAngleY ?? 0.0;
+        final leftEye = face.leftEyeOpenProbability ?? 1.0;
+        final rightEye = face.rightEyeOpenProbability ?? 1.0;
+
+        frame = DetectedFaceFrame(
+          faceCount: 1,
+          centerX: cx,
+          centerY: cy,
+          headEulerAngleY: yaw,
+          leftEyeOpenProb: leftEye,
+          rightEyeOpenProb: rightEye,
+          timestamp: DateTime.now(),
+        );
+      }
+
+      final update = _liveness.processFrame(frame);
+      if (!mounted) return;
+
+      if (update.stepJustCompleted) {
+        HapticFeedback.lightImpact();
+        _triggerStepPulse();
+      }
+
+      setState(() {
+        _ringState = update.ringState;
+        _statusMessage = update.statusMessage;
+      });
+
+      if (update.shouldCapture) {
+        await _captureAndMaybeAdvance(allCompleted: update.allCompleted);
+      }
+    } catch (_) {
+      // Drop malformed frame without interrupting stream
+    } finally {
+      _isProcessingFrame = false;
+    }
+  }
+
+  void _triggerStepPulse() {
+    _pulseTimer?.cancel();
+    setState(() => _showStepPulse = true);
+    _pulseTimer = Timer(const Duration(milliseconds: 700), () {
+      if (mounted) {
+        setState(() => _showStepPulse = false);
+      }
     });
+  }
+
+  Future<void> _captureAndMaybeAdvance({required bool allCompleted}) async {
+    await _stopStream();
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
 
     try {
-      final testCapture = widget.testFrameCapture;
-      if (testCapture != null) {
-        final frames = await testCapture();
-        if (!mounted) return;
-        if (frames.isEmpty) {
-          setState(() {
-            _isCapturing = false;
-            _errorMessage = 'No camera frames were captured. Please try again.';
-          });
-          return;
-        }
-        _capturedPaths
-          ..clear()
-          ..addAll(frames);
-        setState(() {
-          _currentStep = _livenessPrompts.length - 1;
-        });
-        await _submitFrames();
-        return;
-      }
-
-      final controller = _controller;
-      if (controller == null || !controller.value.isInitialized) {
-        setState(() {
-          _isCapturing = false;
-          _errorMessage = 'Camera is not ready. Please retry.';
-        });
-        return;
-      }
-
-      final capturedFile = await controller.takePicture();
+      final file = await controller.takePicture();
       if (!mounted) {
-        _deletePathsSilently([capturedFile.path]);
+        _deletePathsSilently([file.path]);
         return;
       }
-
-      _capturedPaths.add(capturedFile.path);
-      if (_capturedPaths.length >= _livenessPrompts.length) {
-        await _submitFrames();
-      } else {
-        setState(() {
-          _currentStep = _capturedPaths.length;
-          _isCapturing = false;
-        });
-      }
-    } on CameraException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _isCapturing = false;
-        _errorMessage = e.description ?? 'Failed to capture image.';
-      });
+      _capturedPaths.add(file.path);
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _isCapturing = false;
-        _errorMessage = 'Failed to capture image. Please try again.';
-      });
+      // Continue safely if a single frame fails
+    }
+
+    if (allCompleted) {
+      await _submitFrames(livenessPassed: true);
+    } else if (mounted && _result == null && !_isSubmitting) {
+      await _startStream();
     }
   }
 
-  Future<void> _submitFrames() async {
+  Future<void> _submitFallbackTeacherReview() async {
+    if (_isSubmitting) return;
+    await _stopStream();
+
+    final testCapture = widget.testFrameCapture;
+    if (testCapture != null) {
+      final frames = await testCapture();
+      if (!mounted) return;
+      _capturedPaths
+        ..clear()
+        ..add(frames.first);
+    } else if (_capturedPaths.isEmpty &&
+        _controller != null &&
+        _controller!.value.isInitialized) {
+      try {
+        final file = await _controller!.takePicture();
+        if (mounted) _capturedPaths.add(file.path);
+      } catch (_) {}
+    }
+
+    await _submitFrames(livenessPassed: false);
+  }
+
+  Future<void> _submitFrames({required bool livenessPassed}) async {
     final pathsToSubmit = List<String>.from(_capturedPaths);
+    _fallbackTimer?.cancel();
     setState(() {
-      _isCapturing = false;
       _isSubmitting = true;
       _errorMessage = null;
       _attempts += 1;
@@ -278,31 +442,35 @@ class _IdentityVerificationCameraScreenState
       final result = await widget.identityService.verifyIdentity(
         registrationNo: widget.student.registrationNo,
         framePaths: pathsToSubmit,
-        livenessPassed: true,
+        livenessPassed: livenessPassed,
       );
       if (!mounted) return;
-      setState(() {
-        _result = result;
-      });
+      setState(() => _result = result);
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
         _errorMessage = e.message;
-        _currentStep = 0;
+        _liveness.reset();
+        _ringState = LivenessRingState.warning;
+        _statusMessage = 'Look straight at the camera';
       });
+      await _startStream();
+      _startFallbackTimer();
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _errorMessage = 'Unexpected error occurred during verification.';
-        _currentStep = 0;
+        _liveness.reset();
+        _ringState = LivenessRingState.warning;
+        _statusMessage = 'Look straight at the camera';
       });
+      await _startStream();
+      _startFallbackTimer();
     } finally {
       _deletePathsSilently(pathsToSubmit);
       _capturedPaths.clear();
       if (mounted) {
-        setState(() {
-          _isSubmitting = false;
-        });
+        setState(() => _isSubmitting = false);
       }
     }
   }
@@ -318,18 +486,29 @@ class _IdentityVerificationCameraScreenState
     }
   }
 
-  void _resetForRetry() {
+  Future<void> _resetSequence() async {
+    await _stopStream();
     _deletePathsSilently(_capturedPaths);
     _capturedPaths.clear();
+    _liveness.reset();
+    if (!mounted) return;
     setState(() {
       _result = null;
-      _currentStep = 0;
+      _ringState = LivenessRingState.neutral;
+      _statusMessage = 'Look straight at the camera';
       _errorMessage = null;
+      _showFallbackButton = false;
+      _showStepPulse = false;
     });
-    if (_controller == null &&
-        widget.testFrameCapture == null &&
-        !widget.simulatePermissionDenied) {
-      _initializeCamera();
+    if (widget.testFrameCapture == null && !widget.simulatePermissionDenied) {
+      if (_controller == null) {
+        await _initializeCamera();
+      } else {
+        await _startStream();
+        _startFallbackTimer();
+      }
+    } else {
+      _startFallbackTimer();
     }
   }
 
@@ -337,10 +516,33 @@ class _IdentityVerificationCameraScreenState
     Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
+  Color _ringColor() {
+    switch (_ringState) {
+      case LivenessRingState.aligned:
+        return Colors.tealAccent.shade400;
+      case LivenessRingState.success:
+        return Colors.greenAccent.shade400;
+      case LivenessRingState.warning:
+        return Colors.amberAccent.shade400;
+      case LivenessRingState.neutral:
+        return Colors.white;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Live Identity Verification')),
+      appBar: AppBar(
+        title: const Text('Live Identity Verification'),
+        actions: [
+          if (_result == null && _isCameraReady && !_isSubmitting)
+            IconButton(
+              onPressed: _resetSequence,
+              icon: const Icon(Icons.refresh),
+              tooltip: 'Restart liveness check',
+            ),
+        ],
+      ),
       body: _buildBody(context),
     );
   }
@@ -350,15 +552,12 @@ class _IdentityVerificationCameraScreenState
     if (result != null) {
       return _buildResultView(context, result);
     }
-
     if (_isCameraInitializing) {
       return const Center(child: CircularProgressIndicator());
     }
-
     if (_permissionDenied) {
       return _buildPermissionDeniedView(context);
     }
-
     return _buildCameraCaptureView(context);
   }
 
@@ -442,10 +641,11 @@ class _IdentityVerificationCameraScreenState
   }
 
   Widget _buildCameraCaptureView(BuildContext context) {
-    final stepIndex = _currentStep.clamp(0, _livenessPrompts.length - 1);
-    final stepNumber = stepIndex + 1;
+    final completed = _liveness.completedSteps;
+    final stepDisplay = (completed + 1).clamp(1, 4);
     final attemptDisplay = (_attempts + 1).clamp(1, widget.maxRetries);
     final controller = _controller;
+    final ringColor = _ringColor();
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
@@ -492,17 +692,38 @@ class _IdentityVerificationCameraScreenState
               ),
               const SizedBox(height: 12),
               Row(
+                children: List.generate(4, (idx) {
+                  final done = idx < completed;
+                  final active = idx == completed;
+                  return Expanded(
+                    child: Container(
+                      height: 6,
+                      margin: EdgeInsets.only(right: idx < 3 ? 6 : 0),
+                      decoration: BoxDecoration(
+                        color: done
+                            ? Colors.teal
+                            : active
+                                ? Colors.teal.shade200
+                                : Colors.grey.shade300,
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                    ),
+                  );
+                }),
+              ),
+              const SizedBox(height: 8),
+              Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    'Step $stepNumber/${_livenessPrompts.length}',
+                    'Step $stepDisplay/4',
                     style: Theme.of(context).textTheme.labelLarge?.copyWith(
                           fontWeight: FontWeight.bold,
                         ),
                   ),
                   Expanded(
                     child: Text(
-                      _livenessPrompts[stepIndex],
+                      LivenessStateMachine.promptForStep(_liveness.currentStep),
                       textAlign: TextAlign.right,
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                             fontWeight: FontWeight.w600,
@@ -511,12 +732,7 @@ class _IdentityVerificationCameraScreenState
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
-              LinearProgressIndicator(
-                value: stepNumber / _livenessPrompts.length,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               if (_errorMessage != null) ...[
                 _buildErrorBanner(_errorMessage!),
                 const SizedBox(height: 12),
@@ -525,7 +741,7 @@ class _IdentityVerificationCameraScreenState
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 320),
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(18),
                     child: AspectRatio(
                       aspectRatio: 3 / 4,
                       child: Stack(
@@ -538,34 +754,51 @@ class _IdentityVerificationCameraScreenState
                             Container(
                               color: Colors.teal.shade900,
                               child: const Center(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.camera_front,
-                                      size: 48,
-                                      color: Colors.white70,
-                                    ),
-                                    SizedBox(height: 8),
-                                    Text(
-                                      'Camera Preview',
-                                      style: TextStyle(color: Colors.white70),
-                                    ),
-                                  ],
+                                child: Icon(
+                                  Icons.camera_front,
+                                  size: 48,
+                                  color: Colors.white54,
                                 ),
                               ),
                             ),
-                          Center(
-                            child: Container(
-                              width: 170,
-                              height: 220,
-                              decoration: BoxDecoration(
-                                border: Border.all(
-                                  color: Colors.white,
-                                  width: 2.5,
+                          CustomPaint(
+                            painter: _KycOvalOverlayPainter(
+                              ringColor: ringColor,
+                            ),
+                          ),
+                          if (_showStepPulse)
+                            const Center(
+                              child: Icon(
+                                Icons.check_circle,
+                                color: Colors.greenAccent,
+                                size: 64,
+                              ),
+                            ),
+                          Positioned(
+                            left: 16,
+                            right: 16,
+                            bottom: 14,
+                            child: Center(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 8,
                                 ),
-                                borderRadius: const BorderRadius.all(
-                                  Radius.elliptical(85, 110),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.72),
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(
+                                    color: ringColor.withValues(alpha: 0.7),
+                                  ),
+                                ),
+                                child: Text(
+                                  _statusMessage,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
                             ),
@@ -603,29 +836,18 @@ class _IdentityVerificationCameraScreenState
                   ),
                 ),
               ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: (_isCapturing || _isSubmitting || !_isCameraReady)
-                    ? null
-                    : _captureStep,
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                ),
-                icon: (_isCapturing || _isSubmitting)
-                    ? const SizedBox(
-                        height: 18,
-                        width: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.camera_alt),
-                label: Text('Capture Step $stepNumber/${_livenessPrompts.length}'),
+              const SizedBox(height: 14),
+              Text(
+                'Follow the prompts above — frames are captured automatically.',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall,
               ),
-              if (_errorMessage != null && !_isSubmitting) ...[
-                const SizedBox(height: 10),
+              if (_showFallbackButton && !_isSubmitting) ...[
+                const SizedBox(height: 14),
                 OutlinedButton.icon(
-                  onPressed: _resetForRetry,
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Retry'),
+                  onPressed: _submitFallbackTeacherReview,
+                  icon: const Icon(Icons.support_agent),
+                  label: const Text('Having trouble? Request Teacher Review'),
                 ),
               ],
             ],
@@ -750,7 +972,7 @@ class _IdentityVerificationCameraScreenState
                     )
                   else if (!limitReached)
                     FilledButton.icon(
-                      onPressed: _resetForRetry,
+                      onPressed: _resetSequence,
                       style: FilledButton.styleFrom(
                         padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
@@ -796,5 +1018,41 @@ class _IdentityVerificationCameraScreenState
         ],
       ),
     );
+  }
+}
+
+class _KycOvalOverlayPainter extends CustomPainter {
+  final Color ringColor;
+
+  _KycOvalOverlayPainter({required this.ringColor});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final ovalRect = Rect.fromCenter(
+      center: Offset(size.width / 2, size.height * 0.45),
+      width: size.width * 0.62,
+      height: size.height * 0.62,
+    );
+
+    final maskPath = Path()
+      ..addRect(Rect.fromLTWH(0, 0, size.width, size.height))
+      ..addOval(ovalRect)
+      ..fillType = PathFillType.evenOdd;
+
+    final maskPaint = Paint()
+      ..color = Colors.black.withValues(alpha: 0.48)
+      ..style = PaintingStyle.fill;
+    canvas.drawPath(maskPath, maskPaint);
+
+    final ringPaint = Paint()
+      ..color = ringColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.5;
+    canvas.drawOval(ovalRect, ringPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _KycOvalOverlayPainter oldDelegate) {
+    return oldDelegate.ringColor != ringColor;
   }
 }
