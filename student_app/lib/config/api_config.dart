@@ -18,4 +18,5 @@ class ApiConfig {
 
   static String get healthUrl => '$baseUrl/health';
   static String get authBaseUrl => '$baseUrl/api/v1/auth';
+  static String get studentsBaseUrl => '$baseUrl/api/v1/students';
 }
