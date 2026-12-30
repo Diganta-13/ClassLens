@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/identity_models.dart';
 import '../services/api_service.dart';
 import '../services/identity_service.dart';
+import 'identity_verification_camera_screen.dart';
 
 class RegistrationLookupScreen extends StatefulWidget {
   final IdentityService identityService;
@@ -83,8 +84,13 @@ class _RegistrationLookupScreenState extends State<RegistrationLookupScreen> {
       callback(student);
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Live camera verification coming next')),
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => IdentityVerificationCameraScreen(
+          student: student,
+          identityService: widget.identityService,
+        ),
+      ),
     );
   }
 
