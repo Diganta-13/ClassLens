@@ -223,3 +223,18 @@ def test_public_lookup_and_verify_identity(tmp_path, monkeypatch):
 
     app.dependency_overrides.pop(get_face_engine, None)
     config.get_settings.cache_clear()
+
+
+def test_exif_orientation_transposed():
+    from app.services.face_service import evaluate_frame_quality
+
+    img = Image.new("RGB", (120, 80), color=(128, 128, 128))
+    exif = img.getexif()
+    exif[274] = 6  # Orientation = 6 (Rotate 90 CW)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", exif=exif)
+
+    quality = evaluate_frame_quality(buf.getvalue())
+    # After EXIF transpose, 120x80 becomes 80x120
+    assert quality.width == 80
+    assert quality.height == 120

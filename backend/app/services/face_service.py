@@ -1,9 +1,10 @@
 import io
+import threading
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 
 class FaceModelUnavailableError(RuntimeError):
@@ -30,7 +31,7 @@ class FaceEngine(Protocol):
 
 def evaluate_frame_quality(image_bytes: bytes) -> FrameQuality:
     """Score image size, blur (Laplacian variance), and brightness using Pillow + NumPy."""
-    img = Image.open(io.BytesIO(image_bytes)).convert("L")
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("L")
     width, height = img.size
     arr = np.asarray(img, dtype=np.float32)
 
@@ -87,26 +88,45 @@ class FacenetPyTorchEngine:
         self._mtcnn: Any | None = None
         self._resnet: Any | None = None
         self._torch: Any | None = None
+        self._lock = threading.Lock()
 
     def _ensure_loaded(self) -> None:
         if self._mtcnn is not None and self._resnet is not None:
             return
-        try:
-            import torch
-            from facenet_pytorch import InceptionResnetV1, MTCNN
-        except ImportError as exc:
-            raise FaceModelUnavailableError(
-                "torch and facenet-pytorch are required for live face inference "
-                "(use Python 3.11/3.12 deployment runtime)."
-            ) from exc
+        with self._lock:
+            if self._mtcnn is not None and self._resnet is not None:
+                return
+            try:
+                import torch
+                from facenet_pytorch import InceptionResnetV1, MTCNN
+            except ImportError as exc:
+                raise FaceModelUnavailableError(
+                    "torch and facenet-pytorch are required for live face inference "
+                    "(use Python 3.11/3.12 deployment runtime)."
+                ) from exc
 
-        self._torch = torch
-        self._mtcnn = MTCNN(image_size=160, margin=14, keep_all=False, post_process=True)
-        self._resnet = InceptionResnetV1(pretrained="vggface2").eval()
+            # PyTorch 2.6+ defaults torch.load(..., weights_only=True), which breaks
+            # facenet-pytorch==2.5.3 loading legacy MTCNN checkpoint files.
+            orig_torch_load = torch.load
+
+            def _compat_load(*args: Any, **kwargs: Any) -> Any:
+                kwargs.setdefault("weights_only", False)
+                return orig_torch_load(*args, **kwargs)
+
+            torch.load = _compat_load
+            try:
+                mtcnn = MTCNN(image_size=160, margin=14, keep_all=False, post_process=True)
+                resnet = InceptionResnetV1(pretrained="vggface2").eval()
+            finally:
+                torch.load = orig_torch_load
+
+            self._torch = torch
+            self._mtcnn = mtcnn
+            self._resnet = resnet
 
     def detect_and_align_face(self, image_bytes: bytes) -> Any | None:
         self._ensure_loaded()
-        img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        img = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("RGB")
         return self._mtcnn(img)  # type: ignore[misc]
 
     def compute_embedding(self, aligned_face: Any) -> list[float]:
