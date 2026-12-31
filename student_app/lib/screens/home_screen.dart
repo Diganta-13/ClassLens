@@ -1,19 +1,25 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../services/api_service.dart';
+import '../services/face_enrollment_service.dart';
 import '../services/identity_service.dart';
+import 'face_enrollment_screen.dart';
 import 'registration_lookup_screen.dart';
 
 class StudentHomeScreen extends StatelessWidget {
   final AuthUser user;
   final VoidCallback onLogout;
+  final ApiService? apiService;
   final IdentityService? identityService;
+  final FaceEnrollmentService? faceEnrollmentService;
 
   const StudentHomeScreen({
     super.key,
     required this.user,
     required this.onLogout,
+    this.apiService,
     this.identityService,
+    this.faceEnrollmentService,
   });
 
   @override
@@ -59,6 +65,31 @@ class StudentHomeScreen extends StatelessWidget {
                   MaterialPageRoute<void>(
                     builder: (_) => RegistrationLookupScreen(
                       identityService: identityService ?? IdentityService(),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              leading: const Icon(Icons.face_retouching_natural),
+              title: const Text('Face Enrollment'),
+              subtitle: const Text(
+                'Capture 6 live poses to create your face template',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                final resolvedService =
+                    faceEnrollmentService ??
+                    FaceEnrollmentService(
+                      apiService: apiService ?? ApiService(),
+                    );
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => FaceEnrollmentScreen(
+                      faceEnrollmentService: resolvedService,
                     ),
                   ),
                 );
