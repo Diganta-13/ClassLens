@@ -1,12 +1,20 @@
+import logging
 from pathlib import Path
 
+import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
+from app.api.deps import require_role
 from app.core.config import get_settings
 from app.db.session import get_db
-from app.models.models import Student
-from app.schemas.identity import IdentityVerificationResponse, PublicStudentLookupResponse
+from app.models.models import Student, User
+from app.schemas.identity import (
+    FaceEnrollmentResponse,
+    IdentityVerificationResponse,
+    PublicStudentLookupResponse,
+)
+from app.services import enrollment_service
 from app.services.face_service import (
     FaceEngine,
     FaceModelUnavailableError,
@@ -16,6 +24,7 @@ from app.services.face_service import (
 )
 
 router = APIRouter(prefix="/students", tags=["identity"])
+logger = logging.getLogger(__name__)
 
 
 @router.get("/lookup/{registration_no}", response_model=PublicStudentLookupResponse)
@@ -94,23 +103,20 @@ async def verify_student_identity(
             detail="Liveness check did not pass; routed to teacher review.",
         )
 
-    # Select best-quality live frame (blur + brightness)
-    scored_frames: list[tuple[float, bytes]] = []
+    # Validate at least one readable frame
+    readable_frames: list[bytes] = []
     for raw in frame_bytes_list:
         try:
-            q = evaluate_frame_quality(raw)
-            scored_frames.append((q.blur_score, raw))
+            evaluate_frame_quality(raw)
+            readable_frames.append(raw)
         except Exception:
             continue
 
-    if not scored_frames:
+    if not readable_frames:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uploaded frames are empty or unreadable",
         )
-
-    scored_frames.sort(key=lambda item: item[0], reverse=True)
-    best_live_bytes = scored_frames[0][1]
 
     try:
         id_bytes = Path(student.id_photo_path).read_bytes()
@@ -124,8 +130,19 @@ async def verify_student_identity(
                 detail="No clear face detected in ID photo; routed to teacher review.",
             )
 
-        live_face = face_engine.detect_and_align_face(best_live_bytes)
-        if live_face is None:
+        id_emb = face_engine.compute_embedding(id_face)
+
+        live_embs: list[list[float]] = []
+        per_frame_scores: list[float] = []
+        for raw in readable_frames:
+            live_face = face_engine.detect_and_align_face(raw)
+            if live_face is None:
+                continue
+            emb = face_engine.compute_embedding(live_face)
+            live_embs.append(emb)
+            per_frame_scores.append(cosine_similarity(id_emb, emb))
+
+        if not live_embs:
             student.verification_status = "pending_review"
             db.commit()
             return IdentityVerificationResponse(
@@ -133,9 +150,6 @@ async def verify_student_identity(
                 similarity_score=None,
                 detail="No clear face detected in live frame; routed to teacher review.",
             )
-
-        id_emb = face_engine.compute_embedding(id_face)
-        live_emb = face_engine.compute_embedding(live_face)
     except FaceModelUnavailableError as exc:
         student.verification_status = "pending_review"
         db.commit()
@@ -145,7 +159,16 @@ async def verify_student_identity(
             detail=f"Face verification model unavailable ({exc}); routed to teacher review.",
         )
 
-    score = round(cosine_similarity(id_emb, live_emb), 4)
+    # Multi-pose KYC matching: max(centroid_similarity, top2_mean_similarity)
+    matrix = np.asarray(live_embs, dtype=np.float32)
+    centroid = matrix.mean(axis=0)
+    norm = float(np.linalg.norm(centroid))
+    centroid_sim = cosine_similarity(id_emb, centroid / norm) if norm > 0.0 else 0.0
+
+    top_scores = sorted(per_frame_scores, reverse=True)[:2]
+    top2_mean_sim = float(sum(top_scores) / len(top_scores))
+
+    score = round(max(centroid_sim, top2_mean_sim), 4)
     settings = get_settings()
 
     if score >= settings.face_verify_threshold:
@@ -159,8 +182,36 @@ async def verify_student_identity(
         detail = "Face did not match ID photo. Please retry or request teacher review."
 
     db.commit()
+    logger.info(
+        "verify-identity reg=%s usable_frames=%d per_frame_scores=%s final_score=%.4f status=%s",
+        student.registration_no,
+        len(live_embs),
+        [round(s, 4) for s in per_frame_scores],
+        score,
+        student.verification_status,
+    )
     return IdentityVerificationResponse(
         status=student.verification_status,  # type: ignore[arg-type]
         similarity_score=score,
         detail=detail,
+    )
+
+
+@router.post("/enroll-face", response_model=FaceEnrollmentResponse)
+async def enroll_student_face(
+    frames: list[UploadFile] = File(...),
+    current_user: User = Depends(require_role("student")),
+    db: Session = Depends(get_db),
+    face_engine: FaceEngine = Depends(get_face_engine),
+) -> FaceEnrollmentResponse:
+    """Enroll a verified student's live face template (5-8 quality-selected frames)."""
+    raw_frames: list[bytes] = []
+    for upload in frames:
+        raw_frames.append(await upload.read())
+
+    return enrollment_service.enroll_student_face(
+        db=db,
+        current_user=current_user,
+        frame_bytes_list=raw_frames,
+        face_engine=face_engine,
     )
