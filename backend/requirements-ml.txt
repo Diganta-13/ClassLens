@@ -1,0 +1,6 @@
+# Optional ML dependencies for live face detection & recognition (Python 3.11 / 3.12 CPU)
+# Install PyTorch CPU wheels first:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+torch>=2.1.0
+torchvision>=0.16.0
+facenet-pytorch==2.5.3

@@ -15,3 +15,9 @@ class IdentityVerificationResponse(BaseModel):
     status: Literal["verified", "pending_review", "rejected"]
     similarity_score: float | None = None
     detail: str
+
+
+class FaceEnrollmentResponse(BaseModel):
+    enrolled: bool
+    selected_frames: int
+    model_version: str

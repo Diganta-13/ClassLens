@@ -3,10 +3,16 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
+from app.api.deps import require_role
 from app.core.config import get_settings
 from app.db.session import get_db
-from app.models.models import Student
-from app.schemas.identity import IdentityVerificationResponse, PublicStudentLookupResponse
+from app.models.models import Student, User
+from app.schemas.identity import (
+    FaceEnrollmentResponse,
+    IdentityVerificationResponse,
+    PublicStudentLookupResponse,
+)
+from app.services import enrollment_service
 from app.services.face_service import (
     FaceEngine,
     FaceModelUnavailableError,
@@ -163,4 +169,24 @@ async def verify_student_identity(
         status=student.verification_status,  # type: ignore[arg-type]
         similarity_score=score,
         detail=detail,
+    )
+
+
+@router.post("/enroll-face", response_model=FaceEnrollmentResponse)
+async def enroll_student_face(
+    frames: list[UploadFile] = File(...),
+    current_user: User = Depends(require_role("student")),
+    db: Session = Depends(get_db),
+    face_engine: FaceEngine = Depends(get_face_engine),
+) -> FaceEnrollmentResponse:
+    """Enroll a verified student's live face template (5-8 quality-selected frames)."""
+    raw_frames: list[bytes] = []
+    for upload in frames:
+        raw_frames.append(await upload.read())
+
+    return enrollment_service.enroll_student_face(
+        db=db,
+        current_user=current_user,
+        frame_bytes_list=raw_frames,
+        face_engine=face_engine,
     )
